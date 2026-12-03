@@ -8,6 +8,7 @@ from src.research_signal_ledger.sources.base import SignalSource, SourceCollecti
 from src.research_signal_ledger.sources.csv_scans import build_csv_sources
 from src.research_signal_ledger.sources.daily_picks import DailyPicksSource
 from src.research_signal_ledger.sources.on_demand import OnDemandSource
+from src.research_signal_ledger.sources.news_source import NewsSentimentSource
 from src.research_signal_ledger.sources.research_screen import ResearchScreenSource
 from src.research_signal_ledger.sources.risk import RiskAnalysisSource
 from src.research_signal_ledger.sources.team_analysis import TeamAnalysisSource
@@ -44,6 +45,7 @@ def build_default_sources(database, results_dir: Path):
         *build_csv_sources(results_dir),
         RiskAnalysisSource(database, close_price_lookup),
         *build_upstream_sources(results_dir, close_price_lookup),
+        NewsSentimentSource(database, close_price_lookup),
         OnDemandSource(),
     ]
 

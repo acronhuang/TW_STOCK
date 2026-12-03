@@ -29,6 +29,7 @@ class ResearchSignalSnapshot(StrictModel):
     direction: SignalDirection
     evaluation_enabled: bool
     score: float | None = Field(default=None, ge=0, le=100)
+    news_score: float | None = Field(default=None, ge=-100, le=100)
     rule_version: str = Field(min_length=1, max_length=80)
     price_at_signal: float = Field(gt=0)
     source_payload: dict[str, JsonValue]
