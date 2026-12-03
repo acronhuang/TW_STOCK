@@ -2,10 +2,10 @@
 合議投票層 —— 委員會多模型對顧問草案投票定案
 ======================================================
 架構(依實機分工)：
-  .28 主力 qwen3.5:35b-a3b 出初稿+主持人整合 → 顧問草案(買/持/賣)
-  委員會 qwen3.8:27b(.27) + gemma4:12b(.27) + granite4.2:8b(.28) 獨立投票
+  .28 主力 qwen3-14b 出初稿+主持人整合 → 顧問草案(買/持/賣)
+  委員會 gemma2:9b(.28) + qwen2.5-14b(.27) + llama3.1:8b(.27) 獨立投票
 
-委員跨兩節點：qwen3.8、gemma4 在 .27，granite4.2 在 .28（與主力共存）。
+委員跨兩節點：qwen2.5-14b/llama3.1 在 .27，gemma2 在 .28（與主力共存）。
 資安模型(foundation-sec/whiterabbitneo)對股票判斷較弱,不納入。
 可用 env CONSENSUS_MODELS 覆寫。完全不改動 Ollama 本身。
 """
@@ -66,10 +66,8 @@ def _ask(model: str, prompt: str, timeout: int = 120, url: str = None) -> str:
         try:
             r = requests.post(f'{url or CONSENSUS_URL}/api/generate',
                               json={'model': model, 'prompt': prompt, 'stream': False,
-                                    'think': os.getenv('CONSENSUS_THINK', 'false').strip().lower() in ('1', 'true', 'yes', 'on'),
                                     'options': {'temperature': float(os.getenv('LLM_TEMPERATURE', '0')), 'num_gpu': 99, 'seed': int(os.getenv('LLM_SEED', '42')),
-                                               'num_ctx': int(os.getenv('CONSENSUS_NUM_CTX', '8192')),
-                                               'num_predict': int(os.getenv('CONSENSUS_NUM_PREDICT', '768'))}},
+                                               'num_ctx': int(os.getenv('CONSENSUS_NUM_CTX', '8192'))}},
                               timeout=timeout)
             r.raise_for_status()
             return r.json().get('response', '')
@@ -186,6 +184,30 @@ def _active_votes(votes: list) -> list:
     return kept if kept else votes
 
 
+def _sell_gate_enabled() -> bool:
+    """賣出信心門檻旗標。預設啟用(1);env CONSENSUS_SELL_GATE=0 可關 → A/B ablation 對照。
+
+    2026-12-03 委員異質性 + calibration 實測:95.7% flat 市場裡,委員會 65~69% 時間說賣出,
+    而「三票全一致賣出」4,128 筆命中僅 0.4%、「有持有異議的賣出」1,762 筆作賣出命中 5.0%
+    /改持有 93.1%。病灶是 qwen3.8×gemma4 那對同源近親共同發聲(賣出 68.7%/65.1%)拖著
+    granite 一起賣。門檻:定案=賣出 且 委員會裡存在『持有』異議票 → 降級持有。
+    零模型名綁定(換委員也穩健)。仿真 20 日命中率 42.1% → 59.7%(跨 55% 門檻)。
+    """
+    return os.getenv('CONSENSUS_SELL_GATE', '1').lower() not in ('0', 'false', 'no', 'off')
+
+
+def _apply_sell_gate(final: str, votes: list, active=None):
+    """賣出信心門檻:final=賣出 且有『持有』異議票 → 降級持有。
+    回 (final, downgraded:bool)。旗標關閉或非賣出 → 原樣回傳(downgraded=False)。"""
+    if not _sell_gate_enabled() or final != '賣出':
+        return final, False
+    act = active if active is not None else votes
+    hold_dissent = any(v.get('vote') == '持有' for v in act)
+    if hold_dissent:
+        return '持有', True
+    return final, False
+
+
 def deliberate(symbol: str, name: str, advisor_draft: str, data_summary: str,
                timeout: int = 120) -> dict:
     """委員會對顧問草案投票。回 {votes, tally, final, dissent}。"""
@@ -224,6 +246,8 @@ def deliberate(symbol: str, name: str, advisor_draft: str, data_summary: str,
             final = draft_r          # 平手 → 尊重顧問草案評級
         else:
             final = '持有'            # 平手且草案未落在平手選項 → 保守持有(不放大為激進)
+    # 賣出信心門檻:有『持有』異議票的賣出降級持有(見 _apply_sell_gate 註解)
+    final, _downgraded = _apply_sell_gate(final, votes, _active)
     dissent = [x for x in valid if x['vote'] != final]
     return {'votes': votes, 'tally': tally, 'final': final,
             'n': len(valid), 'dissent': dissent}
@@ -266,6 +290,7 @@ def _finalize(votes: list, advisor_draft: str):
         final = draft_r
     else:
         final = '持有'
+    final, _downgraded = _apply_sell_gate(final, votes, _active)
     return final, tally, len(valid)
 
 
