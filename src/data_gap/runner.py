@@ -32,7 +32,10 @@ def _reconcile(existing: dict, gaps, closures, now) -> tuple[dict, set]:
         if doc is None or reopened:
             doc = {"_id": gap.key, "collection": gap.collection, "day": gap.day, "kind": gap.kind,
                    "attempts": 0, "first_seen": now, "alerted": False}
-        status, reason = _status_for(gap, closures, doc.get("status"))
+        if doc.get("status") == "ignored":
+            status, reason = "ignored", doc.get("reason", "")
+        else:
+            status, reason = _status_for(gap, closures, doc.get("status"))
         doc.update(status=status, reason=reason, last_seen=now)
         doc.pop("resolved_at", None)
         docs[gap.key] = doc

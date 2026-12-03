@@ -209,3 +209,41 @@ def test_the_first_alert_records_when_it_was_sent():
     runner.run(apply=True, **kwargs)
 
     assert register.docs["securities_lending:20260916:gap"]["alerted_at"] == NOW
+
+
+@pytest.mark.parametrize("collection", ["stock_price", "stock_factors", "stock_factors_valuation"])
+def test_ignored_gap_keeps_evidence_and_never_retries_or_reminds(collection):
+    from datetime import timedelta
+
+    ignored = gap(collection)
+    existing = [{"_id": ignored.key, "collection": collection, "day": ignored.day,
+                 "kind": ignored.kind, "status": "ignored", "attempts": 3,
+                 "reason": "official sources returned no data; adjacent dates have data",
+                 "first_seen": NOW - timedelta(days=30), "alerted": True,
+                 "alerted_at": NOW - timedelta(days=20), "evidence": {"rows": 0}}]
+    register, alerts, commands, kwargs = make(
+        [([ignored, gap("securities_lending")], frozenset())], existing=existing)
+
+    summary = runner.run(apply=True, **kwargs)
+
+    doc = register.docs[ignored.key]
+    assert doc["status"] == "ignored"
+    assert doc["reason"] == existing[0]["reason"] and doc["evidence"] == {"rows": 0}
+    assert doc["attempts"] == 3 and doc["last_seen"] == NOW
+    assert commands == [] and summary["planned"] == 0
+    assert len(alerts.messages) == 1 and "securities_lending" in alerts.messages[0]
+    assert collection not in alerts.messages[0]
+
+
+def test_ignored_gap_resolves_when_data_appears():
+    ignored = gap("stock_price")
+    existing = [{"_id": ignored.key, "collection": ignored.collection, "day": ignored.day,
+                 "kind": ignored.kind, "status": "ignored", "attempts": 3,
+                 "reason": "official no data", "first_seen": NOW, "alerted": True}]
+    register, alerts, commands, kwargs = make([([], frozenset())], existing=existing)
+
+    runner.run(apply=True, **kwargs)
+
+    assert register.docs[ignored.key]["status"] == "resolved"
+    assert register.docs[ignored.key]["resolved_at"] == NOW
+    assert commands == [] and alerts.messages == []
