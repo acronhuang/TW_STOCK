@@ -67,8 +67,9 @@ class Backtest:
                  commission_rate: float = FEE,
                  tax_rate: float = TAX,
                  slippage_bps: float = 0.0,
+                 execution: str = "next_day",
                  mongo_uri: str = "mongodb://localhost:27017/",
-                 db_name: str = "tw_stock_analysis"):
+                 db_name: str = "tw_stock_analysis") -> None:
         """
         初始化回測引擎
         
@@ -82,6 +83,9 @@ class Backtest:
             commission_rate: 單邊手續費率
             tax_rate: 賣出證交稅率
             slippage_bps: 單邊滑價（basis points）
+            execution: 執行時機（"next_day" = 隔日開盤成交，無預知；
+                       "current_bar" = 當日收盤成交，有 look-ahead）。
+                       預設 "next_day" 與 twquant / 實務成交一致。
             mongo_uri: MongoDB 連接字串
             db_name: 資料庫名稱
         """
@@ -94,6 +98,7 @@ class Backtest:
         self.commission_rate = commission_rate
         self.tax_rate = tax_rate
         self.slippage_bps = slippage_bps
+        self.execution = execution
         
         # MongoDB
         self.client = MongoClient(mongo_uri)
@@ -215,28 +220,48 @@ class Backtest:
         self.logger.info(f"交易日期: {len(trading_dates)} 天")
         
         # 逐日執行
-        for current_date in trading_dates:
+        for idx, current_date in enumerate(trading_dates):
             # 取得當日之前的所有數據（用於計算指標）
             historical_data = self.data[self.data['date'] <= current_date]
             
             # 生成交易信號
             signals = self.strategy.generate_signals(current_date, historical_data)
             
-            # 取得當日價格
-            current_prices = {}
+            # 執行價格：依 execution 決定成交時點
+            # - "next_day"：隔日開盤成交（無預知，預設；與 twquant 一致）
+            # - "current_bar"：當日收盤成交（有 look-ahead）
+            if self.execution == "current_bar":
+                fill_date = current_date
+                price_col = 'adj_close'
+            else:
+                if idx + 1 >= len(trading_dates):
+                    # 最後一天沒有「隔日」可成交，跳過該筆信號
+                    continue
+                fill_date = trading_dates[idx + 1]
+                price_col = 'open'
+
+            fill_prices = {}
             for symbol in self.symbols:
-                symbol_data = historical_data[
-                    (historical_data['symbol'] == symbol) & 
-                    (historical_data['date'] == current_date)
+                symbol_data = self.data[
+                    (self.data['symbol'] == symbol) &
+                    (self.data['date'] == fill_date)
                 ]
                 if not symbol_data.empty:
-                    current_prices[symbol] = symbol_data.iloc[0]['adj_close']
-            
-            # 執行交易
-            self._execute_signals(current_date, signals, current_prices)
-            
-            # 記錄權益曲線
-            self.portfolio.record_equity(current_date, current_prices)
+                    fill_prices[symbol] = symbol_data.iloc[0][price_col]
+
+            # 執行交易（用成交價）
+            self._execute_signals(current_date, signals, fill_prices)
+
+            # 記錄權益曲線（一律用當日收盤估值）
+            mark_prices = {}
+            for symbol in self.symbols:
+                symbol_data = self.data[
+                    (self.data['symbol'] == symbol) &
+                    (self.data['date'] == current_date)
+                ]
+                if not symbol_data.empty:
+                    mark_prices[symbol] = symbol_data.iloc[0]['adj_close']
+            self.portfolio.record_equity(current_date, mark_prices)
         
         self.logger.info("回測完成")
         
