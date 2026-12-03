@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # let `from src.*` below resolve; matches data_health_check.py
 SOURCE = "prod_data_health_report"
 
 # 失敗初步分類啟發式(僅供參考,仍需人工三分;見 tests/README runbook)。
