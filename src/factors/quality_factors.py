@@ -58,6 +58,22 @@ class QualityFactors:
             統一格式的財報文件或 None
         """
         query = {'symbol': symbol}
+        if before_date is not None:
+            # PIT 規則(2026-12-03 實測):取 quarter_end 嚴格小於 before_date 的
+            # 最近一期 qe(上一個已結案季,無公告落後)。舊版忽略 before_date,
+            # 永遠拿最新一期 = 前視,故 2026-04 起每日管線新行是前視常數。
+            _SQE = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+            _year = _season = None
+            for _y in (before_date.year, before_date.year - 1):
+                for _s in (4, 3, 2, 1):
+                    if datetime(_y, *_SQE[_s]) < before_date:
+                        _year, _season = _y, _s
+                        break
+                if _year is not None:
+                    break
+            if _year is None:
+                return None
+            query = {'symbol': symbol, 'year': _year, 'season': _season}
 
         # 首選: quarterly_earnings（覆蓋率最高 1,900+ 支）
         qe = self.db[COLL_QUARTERLY_EARNINGS].find_one(

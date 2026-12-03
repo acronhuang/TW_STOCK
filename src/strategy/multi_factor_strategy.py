@@ -47,16 +47,22 @@ class MultiFactorStrategy:
         if isinstance(date, str):
             date = _dt.strptime(date[:10], "%Y-%m-%d")
 
-        rows = self.db[COLL_FUNDAMENTAL_FACTORS].aggregate([
-            {"$match": {"available_from": {"$lte": date}}},
-            {"$sort": {"stock_id": 1, "available_from": -1}},
-            {"$group": {"_id": "$stock_id", "d": {"$first": "$$ROOT"}}},
-        ])
+        FIELDS = ("roe", "roa", "profit_margin", "debt_ratio", "op_margin", "fcf_margin")
+        rows = (self.db[COLL_FUNDAMENTAL_FACTORS]
+                .find({"available_from": {"$lte": date}},
+                      {"stock_id": 1, "available_from": 1} | {k: 1 for k in FIELDS})
+                .sort([("stock_id", 1), ("available_from", -1)]))
         out = {}
+        # per-field step function(2026-12-03):依 (stock_id, available_from desc)
+        # 迭代,每欄記錄「碰到的第一個有值」= 該欄最新可用期 —— 最新一期某欄缺值
+        # (來源破洞,如 2024-06-30 資產負債表缺 140 檔)時往前回退,與
+        # stock_factors 端 pit() 規則一致。舊版只取最新一期整體($first),
+        # 該期 roe=None 就整檔沒值 → 2024-08~10 三期覆蓋 83% 卡 GATE_FAILED。
         for r in rows:
-            d = r["d"]
-            out[str(r["_id"])] = {k: d.get(k) for k in
-                                  ("roe", "roa", "profit_margin", "debt_ratio", "op_margin", "fcf_margin")}
+            slot = out.setdefault(str(r.get("stock_id")), {})
+            for k in FIELDS:
+                if slot.get(k) is None and r.get(k) is not None:
+                    slot[k] = r[k]
         return out
 
     def update_config(self, factor_config: dict):
