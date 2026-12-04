@@ -309,6 +309,7 @@ def test_default_registry_reports_unavailable_source_groups_explicitly(tmp_path)
         vcp_candidates=FakeCollection([]),
         risk_analysis=FakeCollection([]),
         stock_price=FakeCollection([]),
+        news_sentiment=FakeCollection([]),
     )
 
     results = {

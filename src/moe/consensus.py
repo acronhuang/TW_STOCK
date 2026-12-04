@@ -49,6 +49,11 @@ DEVIL_MODEL = os.getenv('CONSENSUS_DEVIL_MODEL', model_nodes.DEFAULT_DEVIL)
 COMMITTEE_MODEL_URL = {m: model_nodes.MODEL_NODES[m] for m in (*COMMITTEE, DEVIL_MODEL) if m in model_nodes.MODEL_NODES}
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    """讀 env 布林旗標(1/true/yes/on = True)。與 role_router._env_flag 同義,獨立一份避免層級互 import。"""
+    return os.getenv(name, str(default)).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _ask(model: str, prompt: str, timeout: int = 120, url: str = None) -> str:
     """向委員模型提問。失敗會重試 —— 一次連線抖動不該直接記成棄權。
 
@@ -66,8 +71,10 @@ def _ask(model: str, prompt: str, timeout: int = 120, url: str = None) -> str:
         try:
             r = requests.post(f'{url or CONSENSUS_URL}/api/generate',
                               json={'model': model, 'prompt': prompt, 'stream': False,
+                                    'think': _env_flag('CONSENSUS_THINK', False),
                                     'options': {'temperature': float(os.getenv('LLM_TEMPERATURE', '0')), 'num_gpu': 99, 'seed': int(os.getenv('LLM_SEED', '42')),
-                                               'num_ctx': int(os.getenv('CONSENSUS_NUM_CTX', '8192'))}},
+                                               'num_ctx': int(os.getenv('CONSENSUS_NUM_CTX', '8192')),
+                                               'num_predict': int(os.getenv('CONSENSUS_NUM_PREDICT', '768'))}},
                               timeout=timeout)
             r.raise_for_status()
             return r.json().get('response', '')
