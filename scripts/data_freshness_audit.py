@@ -71,6 +71,10 @@ SPEC = {
         "emerging_price": ("date", "daily"),       # 2026-10-11 新增：興櫃每日行情（TPEX ESB）
         "news_sentiment": ("date", "daily"),       # 2026-10-11 新增：重點個股每日、全市場每週五
         "social_buzz": ("date", "daily"),          # 2026-10-11 新增：PTT 每日討論熱度
+        # 2026-12-04 納管:wiki/news 原始快照,每日 23:50 cron wiki_raw_capture 寫入;
+        # committee_replay_context + macro_news_capture 有活躍讀取端,停更=抓取掛。
+        # 日期欄為 captured_at(datetime),非 date,故用 kind=captured_at。
+        "wiki_raw": ("captured_at", "daily"),
     },
     "分析產出": {
         # 2026-08-13 納管:pipeline 產物,停更代表 pipeline 出事
@@ -193,6 +197,26 @@ EXEMPT = {
     "research_signal_outcomes": "研究訊號成熟結果,需 5/10/20 交易日成熟,前期必然為空",
     "research_method_status": "研究方法治理目前狀態,非時序資料源",
     "research_method_status_history": "研究方法治理歷程,事件型(需 20 日 outcome 成熟後才會有)",
+    # ── 2026-12-04:先前 7 個未納管 collection 逐一定性 ─────────────────────
+    # 哈希稽核鏈:每日 23:10 cron audit_chain register 對其他表算 digest,
+    # 是稽核機制本身(類 system_heartbeat/alert_history),非市場資料源;
+    # 停更代表稽核掛了,由 audit_chain verify --alert(週五 05:10)自监控,不該由資料新鮮度模型再報一次。
+    "audit_chain": "哈希稽核鏈(對其他表算 digest),稽核機制自身;由 audit_chain verify --alert 自监控",
+    # MOPS 對帳日誌:每日 23:30 cron mops_major_sync 寫,append-only 對帳紀錄,
+    # 有 event 才寫入,停更=該日無大戶交易(正常),非資料源停更。
+    "mops_reconcile_log": "MOPS 大戶對帳日誌,append-only,事件型(有大戶交易才寫)",
+    # prod 資料健康報告:每日 22:45 cron prod_data_health_report 寫,
+    # 是健康快照歷史(同 data_health_history/news_health_history 類別)。
+    "prod_data_health_history": "prod 資料健康快照歷史,同 data_health_history 類別",
+    # quant 來源證據:backfill_delisted_prices + research_workflow.persistence 寫,
+    # 是研究/回填的證據快照(事件驅動),非時序市場資料源。
+    "quant_source_evidence": "quant 來源證據快照,回填/研究時寫,事件驅動",
+    # 2026-12-03 一次性回填備份:backfill_sf_roe_qe.py 跑前對 sf_roe_opm 的備份,
+    # 7.18M 筆,備份完即凍結(一次性快照,同 portfolio_trades 凍結邏輯)。
+    "sf_roe_opm_backup_20261203": "sf_roe_opm 的一次性回填備份(2026-12-03),備份完即凍結",
+    # team_analysis 棄用批次:team_analysis 已移歸 FR-OUT-001(見上),
+    # 此表是舊 pipeline 棄用的分析批次,無固定節奏、無活躍讀取端。
+    "team_analysis_abandoned": "team_analysis 棄用批次,無固定節奏/無讀取端,同 team_analysis 歸 FR-OUT-001",
 }
 
 
@@ -253,6 +277,16 @@ def latest_period(db, coll, kind):
         dt = pe if isinstance(pe, datetime) else datetime.strptime(str(pe)[:10], "%Y-%m-%d")
         n = c.count_documents({"period_end": pe})
         return str(pe)[:10], dt, n
+    if kind == "captured_at":
+        # 快照型表:依 captured_at(datetime) 判最新抓取時間(見 wiki_raw 註)。
+        d = c.find_one({"captured_at": {"$ne": None}}, sort=[("captured_at", -1)])
+        if not d:
+            return None, None, None
+        ca = d["captured_at"]
+        dt = ca if isinstance(ca, datetime) else datetime.strptime(str(ca)[:10], "%Y-%m-%d")
+        day_start = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        n = c.count_documents({"captured_at": {"$gte": day_start, "$lt": day_start + timedelta(days=1)}})
+        return str(ca)[:10], dt, n
     return None, None, None
 
 
