@@ -8,6 +8,8 @@ PY="${PY:-/home/mdsadmin/Stock/.venv/bin/python3}"
 
 echo "== [1/6] git pull --ff-only =="
 git pull --ff-only
+# twquant 是 git submodule(EasonLai96 第三方參照);--init 確保 .166 端也有其內容
+git submodule update --init --recursive || echo "  ⚠️ submodule 更新失敗(twquant 對帳包,非主程式依賴,不擋部署)"
 
 echo "== [2/6] crontab 漂移檢查（警示,不擋）=="
 bash scripts/check_crontab_drift.sh || echo "  ⚠️ crontab 與版控快照不一致(見上);如以線上為準記得回寫 deploy/crontab.txt"
