@@ -93,7 +93,7 @@ elif page == "🎯 每日決策":
     else:
         from pages import notifications; notifications.show()
 elif page == "🔍 個股分析":
-    grp = st.radio("面向", ["📈 技術面", "🧲 籌碼面", "📑 財報因子"], horizontal=True, key="ga_grp")
+    grp = st.radio("面向", ["📈 技術面", "🧲 籌碼面", "📑 財報因子", "📰 新聞面"], horizontal=True, key="ga_grp")
     if grp == "📈 技術面":
         sub = st.radio("子項", ["K線指標", "費波納契/支撐壓力", "量價型態"],
                        horizontal=True, key="ga_tech", label_visibility="collapsed")
@@ -112,6 +112,8 @@ elif page == "🔍 個股分析":
             from pages import holder_trend; holder_trend.show()
         else:
             from pages import margin_page; margin_page.show()
+    elif grp == "📰 新聞面":
+        from pages import international_news_page; international_news_page.show()
     else:
         sub = st.radio("子項", ["財報摘要", "財報深度", "月營收", "因子分析"],
                        horizontal=True, key="ga_fin", label_visibility="collapsed")
