@@ -35,7 +35,11 @@ SPEC = {
         "shareholding": ("date", "weekly"), "foreign_shareholding": ("date", "weekly"),
     },
     "財報基本面": {
-        "fundamental_factors": ("year_season", "quarterly"),
+        # 2026-12-04 改 period_end:本表有兩個寫入路徑——舊路徑填 year/season,
+        # 但 computed:FinMind 路徑(build_fundamental_factors.py)只填 period_end、
+        # year/season 留空 → year_season 判斷看不到最新季,誤報「落後 157 天」(假陽性)。
+        # period_end 100% 覆蓋且是 period 真相來源,改用之。
+        "fundamental_factors": ("period_end", "quarterly"),
         "quarterly_earnings": ("year_season", "quarterly"),
         "financial_statement_detail": ("date", "quarterly"),
         "balance_sheet_detail": ("date", "quarterly"),
@@ -239,6 +243,16 @@ def latest_period(db, coll, kind):
         y, s = d.get("year"), d.get("season")
         n = len(c.distinct("stock_id", {"year": y, "season": s})) or len(c.distinct("symbol", {"year": y, "season": s}))
         return f"{y}Q{s}", _season_end(y, s), n
+    if kind == "period_end":
+        # 依 period_end(datetime) 判最新期別;period_end 是 period 真相來源,
+        # 不依賴可能留空的 year/season(見 fundamental_factors 註)。
+        d = c.find_one({"period_end": {"$ne": None}}, sort=[("period_end", -1)])
+        if not d:
+            return None, None, None
+        pe = d["period_end"]
+        dt = pe if isinstance(pe, datetime) else datetime.strptime(str(pe)[:10], "%Y-%m-%d")
+        n = c.count_documents({"period_end": pe})
+        return str(pe)[:10], dt, n
     return None, None, None
 
 
