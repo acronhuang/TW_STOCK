@@ -7,6 +7,7 @@ Multi-Factor Stock Selection Strategy
 使用因子排名加權計算綜合得分
 """
 
+import argparse
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -486,7 +487,8 @@ class MultiFactorStrategy:
                         start_date: datetime,
                         end_date: datetime,
                         rebalance_freq: str = 'M',
-                        top_n: int = 20) -> pd.DataFrame:
+                        top_n: int = 20,
+                        rebalance_dates: list | None = None) -> pd.DataFrame:
         """
         生成交易信號
         
@@ -495,12 +497,19 @@ class MultiFactorStrategy:
             end_date: 結束日期
             rebalance_freq: 調倉頻率（'M'=月, 'Q'=季, 'Y'=年）
             top_n: 持有股票數
+            rebalance_dates: 明確指定的調倉日清單(datetime 或 Timestamp)。
+                傳入時優先用它;留 None 則用日曆月末日。因為 stock_factors 只在
+                交易日有資料,日曆月末日常對不上 → 建議傳已對齊交易日的清單。
         
         Returns:
             交易信號 DataFrame
         """
         # 生成調倉日期
-        rebalance_dates = pd.date_range(start=start_date, end=end_date, freq=rebalance_freq)
+        if rebalance_dates is None:
+            dates = pd.date_range(start=start_date, end=end_date, freq=rebalance_freq)
+        else:
+            dates = rebalance_dates
+        dates = list(dates)
         
         signals = []
         
@@ -510,26 +519,30 @@ class MultiFactorStrategy:
         print(f"持股數: {top_n}")
         print("-" * 80)
         
-        for i, rebalance_date in enumerate(rebalance_dates, 1):
+        for i, rebalance_date in enumerate(dates, 1):
+            # 統一成 datetime(外部傳入可能是 datetime 或 Timestamp)
+            rd = rebalance_date.to_pydatetime() if isinstance(rebalance_date, pd.Timestamp) else rebalance_date
             # 選股
             selected_stocks = self.select_stocks(
-                rebalance_date.to_pydatetime(),
+                rd,
                 top_n=top_n
             )
             
             if not selected_stocks:
-                print(f"[{i}/{len(rebalance_dates)}] {rebalance_date.date()}: 無可選股票")
+                print(f"[{i}/{len(dates)}] {rd.date() if hasattr(rd,'date') else rd}: 無可選股票")
                 continue
             
-            print(f"[{i}/{len(rebalance_dates)}] {rebalance_date.date()}: 選中 {len(selected_stocks)} 支股票")
+            print(f"[{i}/{len(dates)}] {rd.date() if hasattr(rd,'date') else rd}: 選中 {len(selected_stocks)} 支股票")
             
             # 等權重配置
             weight = 1.0 / len(selected_stocks)
             
-            for symbol in selected_stocks:
+            for stock in selected_stocks:
+                # select_stocks 回的是 dict{stock_id,composite_score,valid_factors},
+                # 過去直接寫 symbol=dict 會把整支 dict 落進 CSV —— 取 stock_id 成乾淨字串。
                 signals.append({
-                    'date': rebalance_date.to_pydatetime(),
-                    'symbol': symbol,
+                    'date': rd,
+                    'symbol': str(stock['stock_id']),
                     'action': 'rebalance',
                     'weight': weight
                 })
@@ -542,57 +555,117 @@ class MultiFactorStrategy:
         return signals_df
 
 
+def _trading_month_ends(db, coll, start_date, end_date) -> list:
+    """回傳 [start,end] 內「每月最後一個有資料的交易日」。
+
+    stock_factors 只在實際交易日有 file(date=該日 00:00 UTC)。pd.date_range(freq='M')
+    給的是**日曆月末日**,落在假日/週末的月份(如 2026-01-31、02-28、05-31、10-31)
+    查回 0 筆 → 該月靜默沒訊號。改成對齊成該月最接近 month-end 的**有資料交易日**,
+    這樣每個有檔的月都有調倉訊號。
+    """
+    import datetime as _dt
+    month_ends = pd.date_range(start=start_date, end=end_date, freq="M")
+    out = []
+    for me in month_ends:
+        me_dt = me.to_pydatetime()
+        month_start = me_dt.replace(day=1)
+        # 該月內有資料的最後一天(<= month-end)
+        doc = db[coll].find_one(
+            {"date": {"$gte": month_start, "$lte": me_dt}},
+            sort=[("date", -1)],
+            projection={"date": 1},
+        )
+        if doc and "date" in doc:
+            out.append(doc["date"])
+    return out
+
+
 def main():
-    """主函數"""
+    """主函數(2026-12-06 起可參數化,不再是寫死 2024)"""
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--start", type=str, default=None, help="起點 YYYY-MM-DD(預設: 終點往回推 --window-months)")
+    ap.add_argument("--end", type=str, default=None, help="終點 YYYY-MM-DD(預設: 今天)")
+    ap.add_argument("--window-months", type=int, default=12, help="未給 --start 時, 往回推幾個月的滾動窗")
+    ap.add_argument("--top-n", type=int, default=20, help="每月持股數")
+    ap.add_argument("--rebalance", type=str, default="M", choices=["M", "Q", "Y"], help="調倉頻率")
+    ap.add_argument("--mongo-uri", type=str, default=None, help="Mongo URI(預設讀 .env MONGODB_URI, 再缺則 localhost)")
+    args = ap.parse_args()
+
     print("=" * 80)
     print("多因子選股策略")
     print("=" * 80)
-    
-    # 初始化策略
-    strategy = MultiFactorStrategy()
-    
-    # 設定回測期間
-    start_date = datetime(2024, 1, 1)
-    end_date = datetime(2024, 12, 31)
-    
+
+    # Mongo URI: 參數 > .env MONGODB_URI > localhost
+    uri = args.mongo_uri
+    if not uri:
+        try:
+            for line in (Path(__file__).resolve().parent.parent / ".env").read_text(encoding="utf-8").splitlines():
+                if line.startswith("MONGODB_URI="):
+                    uri = line.split("=", 1)[1].strip()
+                    break
+        except OSError:
+            pass
+    strategy = MultiFactorStrategy(uri or "mongodb://localhost:27017/")
+
+    # 計算日期窗
+    end_date = datetime.strptime(args.end, "%Y-%m-%d") if args.end else datetime.now()
+    if args.start:
+        start_date = datetime.strptime(args.start, "%Y-%m-%d")
+    else:
+        # 往回推 N 個月
+        y = end_date.year
+        m = end_date.month - (args.window_months - 1)
+        while m <= 0:
+            m += 12
+            y -= 1
+        start_date = datetime(y, m, 1)
+
+    # 對齊交易日的調倉日(每月最後一個有資料的交易日)
+    dates = _trading_month_ends(strategy.db, COLL_STOCK_FACTORS, start_date, end_date)
+    print(f"調倉日(對齊交易日): {len(dates)} 個, {dates[0].date() if dates else 'N/A'} ~ {dates[-1].date() if dates else 'N/A'}")
+
     # 生成交易信號
     signals = strategy.generate_signals(
         start_date=start_date,
         end_date=end_date,
-        rebalance_freq='M',  # 每月調倉
-        top_n=20  # 持有 20 支股票
+        rebalance_freq=args.rebalance,
+        top_n=args.top_n,
+        rebalance_dates=dates,
     )
-    
-    # 保存信號
-    output_dir = Path(__file__).parent.parent / 'data'
+
+    # 保存信號 —— 寫到 repo 根的 data/(dataset_gen 讀的就是這裡)。
+    # 注意: __file__ 在 src/strategy/, .parents[2] 才是 repo 根(不是 .parent.parent=src)。
+    output_dir = Path(__file__).resolve().parents[2] / 'data'
     output_dir.mkdir(exist_ok=True)
-    
+
     output_file = output_dir / 'multifactor_signals.csv'
     signals.to_csv(output_file, index=False, encoding='utf-8-sig')
-    
+
     print(f"\n💾 交易信號已保存: {output_file}")
-    
+
     # 顯示樣本
     print("\n" + "=" * 80)
     print("信號樣本（前 20 條）:")
     print("-" * 80)
     print(signals.head(20).to_string())
-    
+
     # 統計信息
     print("\n" + "=" * 80)
     print("統計信息:")
     print("-" * 80)
-    print(f"調倉次數: {signals['date'].nunique()}")
-    print(f"涉及股票數: {signals['symbol'].nunique()}")
-    print(f"平均每次持股數: {signals.groupby('date')['symbol'].count().mean():.1f}")
-    
-    # 最常被選中的股票
-    top_selected = signals['symbol'].value_counts().head(10)
-    print("\n最常被選中的股票 Top 10:")
-    for symbol, count in top_selected.items():
-        pct = count / signals['date'].nunique() * 100
-        print(f"  {symbol}: {count} 次 ({pct:.1f}%)")
-    
+    if len(signals) > 0:
+        print(f"調倉次數: {signals['date'].nunique()}")
+        print(f"涉及股票數: {signals['symbol'].nunique()}")
+        print(f"平均每次持股數: {signals.groupby('date')['symbol'].count().mean():.1f}")
+        print(f"最新訊號日: {signals['date'].max()}")
+
+        # 最常被選中的股票
+        top_selected = signals['symbol'].value_counts().head(10)
+        print("\n最常被選中的股票 Top 10:")
+        for symbol, count in top_selected.items():
+            pct = count / signals['date'].nunique() * 100
+            print(f"  {symbol}: {count} 次 ({pct:.1f}%)")
+
     print("\n" + "=" * 80)
     print("✅ 策略信號生成完成！")
     print("💡 下一步: 運行回測分析策略績效")
