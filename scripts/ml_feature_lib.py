@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import pandas as pd
 
@@ -34,6 +35,25 @@ FEATURE_COLS = [
     "bb_position",
 ]
 REQUIRED_BARS = 120  # 與 predictor._build_features 一致: 少於此數回 None
+
+
+def _to_float(v: Any) -> float:
+    """stock_price 在 .166 存成 bson Decimal128, pd.to_numeric/float() 都轉不動; 統一轉 float。
+
+    相容多種 bson/pymongo 版本: 有 to_decimal() 用之, 否則 float(str(v))。
+    None → NaN (下游 dropna/fillna 會接住)。
+    """
+    if v is None:
+        return float("nan")
+    if isinstance(v, (int, float)):
+        return float(v)
+    to_dec = getattr(v, "to_decimal", None)
+    if callable(to_dec):
+        return float(to_dec())  # type: ignore[arg-type]
+    try:
+        return float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return float(str(v))
 
 
 def _add_technicals(df: pd.DataFrame) -> pd.DataFrame:
@@ -170,8 +190,9 @@ def load_ohlcv_from_mongo(mongo_uri: str, db_name: str, symbol: str,
     docs = list(db.stock_price.find(q).sort("date", 1))
     rows = [{
         "date": d["date"],
-        "open": d.get("open"), "high": d.get("high"), "low": d.get("low"),
-        "close": d.get("close"), "volume": d.get("volume", 0),
+        "open": _to_float(d.get("open")), "high": _to_float(d.get("high")),
+        "low": _to_float(d.get("low")), "close": _to_float(d.get("close")),
+        "volume": _to_float(d.get("volume", 0)),
     } for d in docs if d.get("close") is not None]
     df = pd.DataFrame(rows)
     if not df.empty:

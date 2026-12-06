@@ -37,6 +37,10 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
+# 讓直接 `python scripts/generate_signal_dataset.py` 也能 import 本 package 的 ml_feature_lib
+sys.path.insert(0, str(ROOT))
+from scripts.ml_feature_lib import _to_float
+
 SIGNALS_CSV = ROOT / "data" / "multifactor_signals.csv"
 OUT_DIR = ROOT / "data" / "dataset"
 
@@ -54,8 +58,11 @@ def _load_signals() -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def _load_prices() -> pd.DataFrame:
-    """從 MongoDB stock_price 載入 symbol/date/close 長表。連不上回 NaN 空表。"""
+def _load_prices(symbols: set[str] | None = None) -> pd.DataFrame:
+    """從 MongoDB stock_price 載入 symbol/date/close 長表。連不上回 NaN 空表。
+
+    symbols: 若提供, 只拉這些 symbol 的收盤(訊號集 + 大盤候選), 避免 700 萬列全量掃。
+    """
     import os
 
     from dotenv import load_dotenv
@@ -70,13 +77,15 @@ def _load_prices() -> pd.DataFrame:
         print(f"[degraded] stock_price 載入失敗 (Mongo 連不上): {type(e).__name__}")
         return pd.DataFrame(columns=["symbol", "date", "close"])
     db = client[db_name]
-
-    docs = db.stock_price.find({}, {"symbol": 1, "date": 1, "close": 1})
+    q: dict = {}
+    if symbols:
+        q["symbol"] = {"$in": list(symbols)}
+    docs = db.stock_price.find(q, {"symbol": 1, "date": 1, "close": 1})
     rows = []
     for d in docs:
         if d.get("symbol") is None or d.get("close") is None:
             continue
-        rows.append({"symbol": str(d["symbol"]).strip(), "date": d["date"], "close": float(d["close"])})
+        rows.append({"symbol": str(d["symbol"]).strip(), "date": d["date"], "close": _to_float(d["close"])})
     prices = pd.DataFrame(rows)
     if prices.empty:
         return prices
@@ -174,7 +183,9 @@ def main() -> int:
         signals = signals[signals["weight"].fillna(0) >= args.min_weight].reset_index(drop=True)
     print(f"訊號: {len(signals)} 行")
 
-    prices = _load_prices()
+    # 只拉訊號集 + 大盤候選 (0050/2330) 的收盤, 避免 stock_price 全量 700 萬列掃描
+    needed_symbols = {str(s).strip() for s in signals["symbol"].unique()} | {"0050", "2330"}
+    prices = _load_prices(needed_symbols)
     print(f"股價: {len(prices)} 行 ({prices['symbol'].nunique() if not prices.empty else 0} 檔)")
 
     out = _forward_returns(signals, prices, horizons)
