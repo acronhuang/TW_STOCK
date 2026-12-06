@@ -31,6 +31,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0,<9", "pytest-cov>=4.1", "pytest-bdd>=7.0", "ruff>=0.1", "mongomock>=4.1"]
 dashboard = ["streamlit>=1.30", "plotly>=5.0", "psutil>=5.9", "seaborn>=0.12"]
+pipeline = ["zenml==0.99.0", "scikit-learn>=1.4", "joblib>=1.3"]
 
 [project.scripts]
 twstock = "src.cli.query:main"

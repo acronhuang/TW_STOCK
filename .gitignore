@@ -78,3 +78,8 @@ tests/_screenshots/
 
 # 清理腳本產生的回復用備份（含 verdict 內容，不進版控）
 backups/
+
+# ── ZenML mainline pipeline 產物（可重算,不入版控）──
+state/
+models/ml/
+data/dataset/
