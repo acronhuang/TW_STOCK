@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import json
+
 from bson import Decimal128
 from pymongo import MongoClient
 
@@ -23,6 +25,7 @@ from src.domain.collections import (
     COLL_BALANCE_SHEET_DETAIL,
     COLL_QUARTERLY_EARNINGS,
     COLL_STOCK_FACTORS,
+    COLL_TAIWAN_STOCK_INFO,
 )
 
 MONGODB_URI = 'mongodb://localhost:27017/'
@@ -37,6 +40,21 @@ def _tof(v) -> float | None:
     try:
         return float(v)
     except (TypeError, ValueError):
+        return None
+
+
+def _parse_narrative_json(raw: str):
+    """從 LLM 回傳抽出三區塊 JSON。容錯:剥 markdown 圍欄、找最外層 {...}。
+    回傳 dict 或 None(解析失敗)。"""
+    raw = (raw or '').strip()
+    if raw.startswith('```'):
+        raw = raw.strip('`').lstrip('json').strip()
+    i, j = raw.find('{'), raw.rfind('}')
+    if i < 0 or j <= i:
+        return None
+    try:
+        return json.loads(raw[i:j + 1])
+    except (json.JSONDecodeError, ValueError):
         return None
 
 
@@ -114,6 +132,123 @@ class FinancialHealthAnalyzer:
 
     def analyze_batch(self, symbols: list[str]) -> dict[str, dict]:
         return {s: self.analyze_stock(s) for s in symbols}
+
+    # ─────────────────────────────────────────────────
+    #  趨勢解說生成（LLM @ .28 主力 MoE）
+    # ─────────────────────────────────────────────────
+    def _recent_income_series(self, symbol: str, n: int = 4) -> list[dict]:
+        """近 n 季逐季 income 序列（舊→新），供 LLM 寫趨勢。缺欄位略過。"""
+        qes = list(self.db[COLL_QUARTERLY_EARNINGS].find(
+            {'symbol': symbol}
+        ).sort([('year', -1), ('season', -1)]).limit(n))
+        out = []
+        for q in reversed(qes):  # 轉舊→新
+            inc = q.get('income', {}) or {}
+            out.append({
+                '期別': f"{q.get('year')}Q{q.get('season')}",
+                '營收': _tof(inc.get('revenue')),
+                '淨利': _tof(inc.get('net_income')),
+                '毛利率': _tof(inc.get('gross_margin')),
+                '淨利率': _tof(inc.get('net_margin')),
+            })
+        return out
+
+    def _company_name(self, symbol: str) -> str:
+        doc = self.db[COLL_TAIWAN_STOCK_INFO].find_one(
+            {'stock_id': symbol}, projection={'stock_name': 1})
+        return (doc or {}).get('stock_name', '') or ''
+
+    def build_narrative(self, symbol: str, timeout: int = 300) -> dict:
+        """把 6 維評分 + TTM + 逐季序列餵 .28 主力 MoE,產三區塊白話趨勢解說。
+
+        回傳:
+            成功: {'symbol','name','scores','warnings','narrative':{經營面,獲利面,健全面},
+                   'model','elapsed_sec','truncated'}
+            失敗: {'symbol','name','error'[,'elapsed_sec','raw']}  — 不 crash caller
+        """
+        base = self.analyze_stock(symbol)
+        if 'error' in base:
+            return {'symbol': symbol, 'error': base['error']}
+
+        name = self._company_name(symbol)
+        series = self._recent_income_series(symbol)
+        prompt = self._build_narrative_prompt(symbol, name, base, series)
+
+        import time
+        import requests
+        from src.moe import model_nodes
+        t0 = time.time()
+        try:
+            r = requests.post(f'{model_nodes.NODE_28}/api/generate', json={
+                'model': model_nodes.DEFAULT_MAIN,
+                'prompt': prompt,
+                'stream': False,
+                'think': False,
+                'options': {'num_gpu': 99, 'temperature': 0, 'seed': 42,
+                            'num_ctx': 8192, 'num_predict': 1536},
+            }, timeout=timeout)
+            r.raise_for_status()
+            body = r.json()
+            raw = body.get('response', '').strip()
+            parsed = _parse_narrative_json(raw)
+            if parsed is None or not all(k in parsed for k in ('經營面', '獲利面', '健全面')):
+                keys = list(parsed.keys()) if isinstance(parsed, dict) else None
+                return {'symbol': symbol, 'name': name,
+                        'error': f'LLM 回傳缺區塊: keys={keys}',
+                        'raw': raw[:300],
+                        'elapsed_sec': round(time.time() - t0, 1)}
+            return {
+                'symbol': symbol,
+                'name': name,
+                'scores': base['scores'],
+                'warnings': base.get('warnings', []),
+                'narrative': {k: parsed[k] for k in ('經營面', '獲利面', '健全面')},
+                'model': model_nodes.DEFAULT_MAIN,
+                'elapsed_sec': round(time.time() - t0, 1),
+                'truncated': body.get('done_reason') == 'length',
+            }
+        except Exception as e:
+            return {'symbol': symbol, 'name': name,
+                    'error': f'{type(e).__name__}: {e}',
+                    'elapsed_sec': round(time.time() - t0, 1)}
+
+    @staticmethod
+    def _build_narrative_prompt(symbol: str, name: str, base: dict, series: list) -> str:
+        def _pct(v):
+            return f"{v:.1f}%" if isinstance(v, (int, float)) else 'n/a'
+        ttm = base['ttm']
+        dup = base['dupont']
+        lines = [
+            '你是台灣上市公司財報分析師。依下列 TTM 序列與評分,寫三區塊白話趨勢解說。',
+            '',
+            f'【{symbol} {name}】  評級 {base.get("grade")}（總分 {base.get("total_score")}）',
+            f'【6 維評分】{json.dumps(base["scores"], ensure_ascii=False)}',
+            '【杜邦 ROE 拆解】' + json.dumps(dup, ensure_ascii=False),
+            '【健康警示】' + json.dumps(base.get('warnings', []), ensure_ascii=False),
+            '【TTM 摘要】營收 YoY ' + _pct(ttm.get('revenue_yoy'))
+            + '、淨利 YoY ' + _pct(ttm.get('net_income_yoy'))
+            + '、EPS YoY ' + _pct(ttm.get('eps_yoy'))
+            + '、獲利季數 ' + str(ttm.get('positive_quarters')) + '/4',
+            '【逐季序列（舊→新）】' + json.dumps(series, ensure_ascii=False),
+            '',
+            '【要求】',
+            '- 三區塊固定:「經營面」「獲利面」「健全面」',
+            '- 每區塊 2~4 條,每條 {"指標": str, "趨勢": str}',
+            '  * 指標:白話(如「營收成長」「毛利率變化」),不寫代號',
+            '  * 趨勢:一句白話(30~60 字),必須引用上面具體數字(如「YoY -3.2%」),',
+            '    說明方向(改善/惡化/持平)與可能原因;不要只重述評分分數',
+            '- 經營面:營收規模/成長、毛利結構、獲利季數(主業相關)',
+            '- 獲利面:淨利、ROE、杜邦三因子(淨利率/資產週轉率/槓桿)',
+            '- 健全面:負債比、流動性、現金、杜邦警示(如高槓桿、利息保障弱)',
+            '- 數字只能取自上面序列/摘要,不要自己編',
+            '- 直接回 JSON,不要 markdown 圍欄、不要解釋',
+            '',
+            '輸出範例:',
+            '{"經營面":[{"指標":"營收成長","趨勢":"..."}],',
+            ' "獲利面":[{"指標":"ROE","趨勢":"..."}],',
+            ' "健全面":[{"指標":"負債比","趨勢":"..."}]}',
+        ]
+        return '\n'.join(lines)
 
     # ─────────────────────────────────────────────────
     #  TTM（Trailing Twelve Months）計算

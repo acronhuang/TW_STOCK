@@ -329,6 +329,14 @@ def get_financial(symbol: str):
     return FinancialHealthAnalyzer().analyze_stock(symbol)
 
 
+@app.get("/api/financial/{symbol}/narrative")
+def get_financial_narrative(symbol: str):
+    """個股財報三區塊白話趨勢解說（經營/獲利/健全;LLM @ .28 主力 MoE）。
+    比 /api/financial 慢（含一次 LLM 生成,通常 6~30 秒）。失敗回 {symbol,error}。"""
+    from src.analysis.financial_health import FinancialHealthAnalyzer
+    return FinancialHealthAnalyzer().build_narrative(symbol)
+
+
 # ──────────────────────────────────────────────
 #  全市場掃描
 # ──────────────────────────────────────────────
