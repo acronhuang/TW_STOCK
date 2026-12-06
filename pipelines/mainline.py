@@ -43,8 +43,12 @@ def mainline_pipeline(
 
     if not skip_ml:
         trained = train(horizon=horizon, min_rows=train_min_rows, strict=strict)
-        result = eval(horizon=horizon, start=eval_start, end=eval_end,
-                      universe=eval_universe, top_n=eval_top_n, strict=strict)
+        # 傳 trained(train 的輸出) 給 eval, 建立真實資料依賴邊 → ZenML 依資料流把
+        # eval 排在 train 之後 (否則 Functional API 推斷出錯誤順序, eval 先跑、
+        # 找不到模型而降級)。
+        result = eval(train_result=trained, horizon=horizon, start=eval_start,
+                      end=eval_end, universe=eval_universe, top_n=eval_top_n,
+                      strict=strict)
     else:
         # StepArtifact 佔位: 資料段 run 不接模型段, 回傳對齊即可。
         trained, result = dataset, dataset

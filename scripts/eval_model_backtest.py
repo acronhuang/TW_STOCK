@@ -46,6 +46,18 @@ def _load_model(artifact: str):
     return joblib.load(artifact)
 
 
+def _resolve_latest() -> str:
+    """--model 留空時, 讀 models/ml/latest_signal_direction_rf.json 取最新 artifact。"""
+    import json
+    p = ROOT / "models" / "ml" / "latest_signal_direction_rf.json"
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))["artifact"]
+        except (json.JSONDecodeError, KeyError, ValueError):
+            pass
+    return ""
+
+
 class MLUniverse:
     """回測窗內 universe 的特徵 + 漲機率, 兩引擎共用, 只算一次。"""
 
@@ -149,7 +161,7 @@ class MLTwquantStrategy:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", required=True, help="train 出的 artifact .json 路徑")
+    ap.add_argument("--model", default="", help="train 出的 artifact .json 路徑; 留空=用 latest_{name} 指標")
     ap.add_argument("--horizon", type=int, default=5)
     ap.add_argument("--start", required=True, help="回測起點 YYYY-MM-DD")
     ap.add_argument("--end", required=True, help="回測終點 YYYY-MM-DD")
@@ -171,6 +183,8 @@ def main() -> int:
         sig = pd.read_csv(ROOT / "data" / "multifactor_signals.csv", encoding="utf-8-sig")
         symbols = sorted(set(sig["symbol"].astype(str).str.strip()))
 
+    if not args.model:
+        args.model = _resolve_latest()
     model = _load_model(args.model)
     print(f"=== eval_model_backtest model={Path(args.model).name} ===")
     print(f"universe={len(symbols)} 窗={args.start}~{args.end} top_n={args.top_n}")

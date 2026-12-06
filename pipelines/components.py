@@ -128,17 +128,47 @@ def train(model_name: str = "signal_direction_rf", horizon: int = 5,
     args = ["--model-name", model_name, "--horizon", str(horizon),
             "--min-rows", str(min_rows), "--allow-degraded"]
     r = _run("scripts/train_ml_model.py", args)
+    r = {**r, "model": _latest_artifact(model_name)}
     _check(r, strict, "train")
     return r
 
 
+def _latest_artifact(model_name: str) -> str:
+    """讀 train 剛寫下的 latest_{name}.json 取 artifact 路徑。
+
+    用檔案而非 stdout: _run 把輸出截到最後 2000 字, "artifact:" 行可能被切掉。
+    這是 eval 要 eval 的模型路徑 — train 把它回傳, mainline 再傳進 eval, 建立
+    真實資料依賴邊, 讓 ZenML Functional API 把 eval 排在 train 之後
+    (否則依資料流推斷, eval 會先跑, 找不到模型而降級)。
+    """
+    import json
+    p = REPO / "models" / "ml" / f"latest_{model_name}.json"
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))["artifact"]
+        except (json.JSONDecodeError, KeyError, ValueError):
+            pass
+    return ""
+
+
 @step(name="eval")
-def eval(model: str = "", horizon: int = 5, start: str = "", end: str = "",
-         universe: str = "", top_n: int = 5, strict: bool = False) -> dict:
-    """ML 模型回測 + in-house/twquant 雙引擎對帳 → data/reports/backtest_report_*.json。"""
+def eval(train_result: dict | None = None, model: str = "", horizon: int = 5,
+         start: str = "", end: str = "", universe: str = "", top_n: int = 5,
+         strict: bool = False) -> dict:
+    """ML 模型回測 + in-house/twquant 雙引擎對帳 → data/reports/backtest_report_*.json。
+
+    model 優先序: train_result(剛訓練的 artifact) > 顯式 model 參數 > latest_ 指標。
+    傳 train_result(train 的輸出) 建真實資料依賴邊 — ZenML Functional API 依資料流
+    排定 step, eval 若不引用 train 輸出就會先跑, 找不到模型而降級。
+    編譯期 train_result 是 StepArtifact 佔位符(非 dict), 用 isinstance 擋住 .get()。
+    """
+    tr = train_result
+    if isinstance(tr, dict) and tr.get("model"):
+        model_path = tr["model"]
+    else:
+        model_path = model or _latest_model()
     latest = REPO / "data" / "reports" / "latest_backtest_report.json"
-    args = ["--model", model or _latest_model(),
-            "--horizon", str(horizon),
+    args = ["--model", model_path, "--horizon", str(horizon),
             "--start", start, "--end", end,
             "--top-n", str(top_n), "--allow-degraded"]
     if universe:
