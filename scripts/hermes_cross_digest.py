@@ -23,8 +23,8 @@ OUT_DIR = ROOT / "logs" / "hermes_digest"
 HERMES = Path.home() / ".local" / "bin" / "hermes"
 WORKDIR = Path.home() / "hermes_work"  # 中性目錄，避免 Hermes 吃進專案的 CLAUDE.md
 MAX_SYMBOLS = 10
-CALL_TIMEOUT = 240
-TOTAL_BUDGET = 1200
+CALL_TIMEOUT = 300      # .27 小模型冷啟動+重查詢偏慢,240 秒常卡邊界
+TOTAL_BUDGET = 1800
 FLAG = "⚠️"
 
 
