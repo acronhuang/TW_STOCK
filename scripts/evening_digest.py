@@ -12,14 +12,26 @@
   ③ 量價/籌碼   全市場量價掃描、主力散戶籌碼、量價×籌碼雙訊號、OBV底部背離
 
 用法：
-    LINE_SPOOL=/path/spool.jsonl python3 scripts/evening_digest.py            # 讀預設spool→發
-    python3 scripts/evening_digest.py --spool /path/spool.jsonl --dry-run     # 只印不發
+    LINE_SPOOL=/path/spool.jsonl python3 scripts/evening_digest.py            # 讀預設spool→驗證→發
+    python3 scripts/evening_digest.py --spool /path/spool.jsonl --dry-run     # 只印不發（含驗證）
+    python3 scripts/evening_digest.py --spool /path/spool.jsonl --skip-verify # 跳過 Hermes 驗證直接發
+
+發 LINE 前多一道「.166 Hermes 比對確認」：把彙整訊息交給 .166 的 Hermes
+（唯讀 MCP，走 hermes_readonly_mcp 守衛外掛）比對 DB/API 實數（收盤價、
+dailypicks、法人數據、資料日），回傳 JSON 判定：
+  ok     → 原樣發送
+  issues → 發送，但第一則附加問題清單（⚠️ 待人工核對）
+  fail   → 數據對不上，發送並標記未驗證
+  Hermes 逾時/無輸出 → 照常發送，標記「驗證未完成」
+原始回答落地 logs/hermes_digest/verify_evening_<YYYYMMDD>.md 供稽核。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -132,25 +144,29 @@ def build_full_sections(entries):
     return sections
 
 
-def _persist(msgs, entries, sent_ok=None):
+def _persist(msgs, entries, sent_ok=None, verify_status=None):
     """把彙整訊息落地 digest_history,供 dashboard「每日快訊」查閱(即使 LINE 發不出去)。"""
     try:
         from pymongo import MongoClient
         now = datetime.now()
         day = datetime(now.year, now.month, now.day)
         db = MongoClient("localhost", 27017)["tw_stock_analysis"]
+        doc = {
+            "date": day,
+            "date_str": day.strftime("%Y-%m-%d"),
+            "generated_at": now,
+            "entry_count": len(entries),
+            "messages": [{"seq": i, "text": m, "chars": len(m)}
+                         for i, m in enumerate(msgs, 1)],
+            "full_sections": build_full_sections(entries),
+        }
+        if sent_ok is not None:
+            doc["sent_ok"] = sent_ok
+        if verify_status is not None:
+            doc["hermes_verify"] = verify_status
         db.digest_history.update_one(
             {"date_str": day.strftime("%Y-%m-%d")},
-            {"$set": {
-                "date": day,
-                "date_str": day.strftime("%Y-%m-%d"),
-                "generated_at": now,
-                "entry_count": len(entries),
-                "messages": [{"seq": i, "text": m, "chars": len(m)}
-                             for i, m in enumerate(msgs, 1)],
-                "full_sections": build_full_sections(entries),
-                "sent_ok": sent_ok,
-            }},
+            {"$set": doc},
             upsert=True,
         )
         print(f"📥 digest 已落地 digest_history（{day.strftime('%Y-%m-%d')}, {len(msgs)} 則）")
@@ -158,11 +174,139 @@ def _persist(msgs, entries, sent_ok=None):
         print(f"⚠️ digest 落地失敗（不影響推播）: {e}")
 
 
+# --------------------------------------------------------------------------
+# .166 Hermes 比對確認（發 LINE 前）
+# --------------------------------------------------------------------------
+HERMES = Path.home() / ".local" / "bin" / "hermes"
+HERMES_WORKDIR = Path.home() / "hermes_work"   # 中性目錄，避免吃進專案 CLAUDE.md
+VERIFY_TIMEOUT = 300                          # .27 小模型冷啟動+重查詢偏慢（與 cross digest 同）
+VERIFY_DIR = ROOT / "logs" / "hermes_digest"
+
+
+def build_verify_prompt(msgs: list[str], date_str: str) -> str:
+    """把彙整訊息 + 比對規則 + 輸出契約餵給 Hermes。"""
+    body = "\n\n".join(msgs)
+    return (
+        f"以下是台股收盤彙整報告（資料日 {date_str}）。請用唯讀工具查資料庫/即時 API "
+        "比對報告裡的關鍵數字，確認無誤或列出問題。比對要點：\n"
+        "1. 大盤收盤指數（加權/加權股價指數收盤值、漲跌）\n"
+        "2. 資料日期是否為最新交易日（勿用前一日舊價）\n"
+        "3. 報告點名個股的當日收盤價/漲跌幅是否與資料庫一致\n"
+        "4. dailypicks/選股推薦的代號與名稱是否對得上\n"
+        "5. 三大法人買賣超數字（若有）量級是否合理\n"
+        "數字只引用查詢結果；查不到的項目標「無法驗證」，不要猜。\n"
+        "最後一行**只**回傳一個 JSON（不要任何其他文字）："
+        '{"verdict":"ok"|"issues"|"fail","issues":["問題1","問題2"],'
+        '"verified_items":["已比對且正確的項目1","項目2"]}'
+        "\n\n===== 收盤彙整報告 =====\n" + body
+    )
+
+
+def ask_hermes_verify(prompt: str, timeout: int = VERIFY_TIMEOUT) -> tuple[str, str]:
+    """回 (答案文字, 錯誤訊息)；與 hermes_cross_digest 同模式。"""
+    if not HERMES.exists():
+        return "", f"找不到 Hermes：{HERMES}"
+    env = {**os.environ, "PATH": f"{HERMES.parent}:{os.environ.get('PATH', '')}"}
+    try:
+        done = subprocess.run(
+            [str(HERMES), "-z", prompt], cwd=str(HERMES_WORKDIR),
+            capture_output=True, text=True, timeout=timeout, env=env, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "", f"逾時（{timeout} 秒）"
+    except OSError as error:
+        return "", f"無法執行 Hermes：{error}"
+    text = done.stdout.strip()
+    if done.returncode != 0:
+        return "", f"Hermes 結束碼 {done.returncode}：{done.stderr.strip()[-200:]}"
+    return (text, "") if text else ("", "Hermes 沒有輸出")
+
+
+def parse_verdict(answer: str) -> tuple[str, list[str], list[str]]:
+    """從 Hermes 回答抽出最後一個 verdict JSON；解析不到回 ("unknown", ...)。"""
+    matches = re.findall(r'\{[^{}]*"verdict"[^{}]*\}', answer, re.DOTALL)
+    if not matches:
+        return "unknown", [], []
+    try:
+        obj = json.loads(matches[-1])
+    except json.JSONDecodeError:
+        return "unknown", [], []
+    verdict = str(obj.get("verdict", "unknown")).strip().lower()
+    issues = [str(x) for x in obj.get("issues", []) if str(x).strip()]
+    verified = [str(x) for x in obj.get("verified_items", []) if str(x).strip()]
+    if verdict not in ("ok", "issues", "fail"):
+        verdict = "unknown"
+    return verdict, issues, verified
+
+
+def annotate_msgs(msgs: list[str], verdict: str, issues: list[str],
+                  verified: list[str], hermes_error: str) -> tuple[list[str], str]:
+    """依驗證結果調整要發的訊息；回 (新訊息清單, 稽核狀態字串)。"""
+    if hermes_error:
+        note = (f"⏳ Hermes 比對驗證未完成（{hermes_error}），"
+                f"以下數據未經驗證，請自行核對 :8501。\n\n")
+        return ([_cap(note + msgs[0])] + msgs[1:], f"驗證未完成：{hermes_error}")
+
+    head = []
+    if verdict == "ok":
+        v = "、".join(verified[:5])
+        head.append(f"✅ Hermes 已比對確認無誤{('（' + v + '）') if v else ''}。\n\n")
+        status = f"ok（已驗證 {len(verified)} 項）"
+    elif verdict == "issues":
+        li = "\n".join(f"  ⚠️ {x}" for x in issues[:8])
+        head.append(f"⚠️ Hermes 比對發現 {len(issues)} 項待人工核對：\n{li}\n\n")
+        status = f"issues（{len(issues)} 項待核對）"
+    elif verdict == "fail":
+        li = "\n".join(f"  ❌ {x}" for x in issues[:8])
+        head.append(f"❌ Hermes 比對判定數據對不上{len(issues)} 項，本則未完全驗證：\n{li}\n\n")
+        status = f"fail（{len(issues)} 項不符）"
+    else:
+        head.append("⏳ Hermes 回答解析不到 verdict，以下數據未經驗證，請自行核對。\n\n")
+        status = "unknown（verdict 解析失敗）"
+    if head:
+        first = _cap(head[0] + msgs[0])
+        return ([first] + msgs[1:], status)
+    return msgs, status
+
+
+def verify_with_hermes(msgs: list[str], date_str: str,
+                       ask=ask_hermes_verify,
+                       now=None) -> tuple[list[str], str, str]:
+    """回 (新訊息清單, 稽核狀態, 原始 Hermes 回答)。dry-run/失敗都保留原訊息。"""
+    now = now or datetime.now()
+    prompt = build_verify_prompt(msgs, date_str)
+    answer, error = ask(prompt)
+    path = VERIFY_DIR / f"verify_evening_{now.strftime('%Y%m%d')}.md"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(
+            f"# 收盤彙整 Hermes 比對驗證 {now.strftime('%Y-%m-%d %H:%M')}\n\n"
+            f"資料日 {date_str}；Hermes 錯誤：{error or '無'}\n\n"
+            f"## Prompt\n\n```\n{prompt}\n```\n\n## 回答\n\n"
+            f"{answer or '（空）'}\n",
+            encoding="utf-8")
+        os.replace(tmp, path)
+        print(f"🔎 驗證記錄已寫入 {path}")
+    except OSError as e:
+        print(f"⚠️ 驗證記錄寫入失敗（不影響推播）: {e}")
+    if error:
+        new_msgs, status = annotate_msgs(msgs, "", [], [], error)
+        print(f"🔎 Hermes 比對結果：{status}")
+        return new_msgs, status, answer
+    verdict, issues, verified = parse_verdict(answer)
+    new_msgs, status = annotate_msgs(msgs, verdict, issues, verified, "")
+    print(f"🔎 Hermes 比對結果：{status}")
+    return new_msgs, status, answer
+
+
 def main():
     ap = argparse.ArgumentParser(description="收盤後通知彙整降噪")
     ap.add_argument("--spool", default=os.getenv("LINE_SPOOL"),
                     help="spool 檔路徑（預設讀 LINE_SPOOL 環境變數）")
     ap.add_argument("--dry-run", action="store_true", help="只印不發、不清 spool")
+    ap.add_argument("--skip-verify", action="store_true",
+                    help="跳過 Hermes 比對確認直接發（排錯用）")
     args = ap.parse_args()
 
     if not args.spool:
@@ -187,6 +331,18 @@ def main():
     msgs = build_digests(entries)
     print(f"讀入 {len(entries)} 則 → 彙整成 {len(msgs)} 則")
     _persist(msgs, entries)   # 先落地,LINE 發不出去也留存(含完整內容)
+
+    # 發 LINE 前：.166 Hermes 比對確認（唯讀查 DB/API 核對關鍵數字）。
+    # 失敗/逾時不阻塞推播——訊息照常發，但標記「未經驗證」。
+    verify_status = ""
+    date_full = datetime.now().strftime("%Y%m%d")
+    if not args.skip_verify:
+        msgs, verify_status, _ = verify_with_hermes(msgs, date_full)
+    else:
+        verify_status = "skipped（--skip-verify）"
+        print(f"🔎 跳過 Hermes 比對確認（--skip-verify）")
+    if verify_status:
+        _persist(msgs, entries, verify_status=verify_status)
 
     if args.dry_run:
         for i, m in enumerate(msgs, 1):
