@@ -77,4 +77,9 @@ step "9/9 彙整推播（2-3 則）"
 unset LINE_SPOOL                     # digest 需實發（內部亦會 pop 一次防呆）
 $PY scripts/evening_digest.py --spool "$SPOOL" || echo "  digest 失敗"
 
+step "9b Hermes 交叉命中主動分析（多策略同時點名的檔）"
+# 放在 digest 之後：picks 必已產出(step 5)、團隊分析已完、不搶 GPU。
+# 動態名單＝當日 cross_reference(≥2 策略命中)；只讀落盤，失敗不影響收盤推播。
+$PY scripts/hermes_cross_digest.py || echo "  hermes_cross_digest 失敗（續）"
+
 echo "===== 完成 $(date '+%F %T %Z') ====="
