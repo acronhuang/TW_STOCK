@@ -218,6 +218,13 @@ class FinancialHealthAnalyzer:
             return f"{v:.1f}%" if isinstance(v, (int, float)) else 'n/a'
         ttm = base['ttm']
         dup = base['dupont']
+        bal = base.get('balance') or {}
+        ta, tl = bal.get('total_assets'), bal.get('total_liabilities')
+        ca, cl = bal.get('current_assets'), bal.get('current_liabilities')
+        debt_ratio = (tl / ta * 100) if (ta and tl is not None) else None
+        current_ratio = (ca / cl) if (ca and cl not in (None, 0)) else None
+        debt_str = f"{debt_ratio:.1f}%" if debt_ratio is not None else 'n/a'
+        curr_str = f"{current_ratio:.2f}" if current_ratio is not None else 'n/a'
         lines = [
             '你是台灣上市公司財報分析師。依下列 TTM 序列與評分,寫三區塊白話趨勢解說。',
             '',
@@ -229,6 +236,9 @@ class FinancialHealthAnalyzer:
             + '、淨利 YoY ' + _pct(ttm.get('net_income_yoy'))
             + '、EPS YoY ' + _pct(ttm.get('eps_yoy'))
             + '、獲利季數 ' + str(ttm.get('positive_quarters')) + '/4',
+            '【資產負債表(最新)】負債比 ' + debt_str
+            + '、流動比 ' + curr_str
+            + '、現金 ' + json.dumps(bal.get('cash'), ensure_ascii=False),
             '【逐季序列（舊→新）】' + json.dumps(series, ensure_ascii=False),
             '',
             '【要求】',
@@ -239,7 +249,7 @@ class FinancialHealthAnalyzer:
             '    說明方向(改善/惡化/持平)與可能原因;不要只重述評分分數',
             '- 經營面:營收規模/成長、毛利結構、獲利季數(主業相關)',
             '- 獲利面:淨利、ROE、杜邦三因子(淨利率/資產週轉率/槓桿)',
-            '- 健全面:負債比、流動性、現金、杜邦警示(如高槓桿、利息保障弱)',
+            '- 健全面:聚焦負債比/流動比/現金流等序列數字,少引評分分數(杜邦警示如高槓桿、利息保障弱)',
             '- 數字只能取自上面序列/摘要,不要自己編',
             '- 直接回 JSON,不要 markdown 圍欄、不要解釋',
             '',
