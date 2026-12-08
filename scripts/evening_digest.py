@@ -179,7 +179,8 @@ def _persist(msgs, entries, sent_ok=None, verify_status=None):
 # --------------------------------------------------------------------------
 HERMES = Path.home() / ".local" / "bin" / "hermes"
 HERMES_WORKDIR = Path.home() / "hermes_work"   # 中性目錄，避免吃進專案 CLAUDE.md
-VERIFY_TIMEOUT = 300                          # .27 小模型冷啟動+重查詢偏慢（與 cross digest 同）
+VERIFY_TIMEOUT = 600                          # .27 小模型每次 MCP 查詢約 4-5 分（18GB 單模型串行），驗證多查詢預算 10 分
+VERIFY_MAX_TURNS = 8                          # 工具輪次上限：.27 每輪 3-5 分，8 輪內收不到 verdict 就標「未經驗證」照常發
 VERIFY_DIR = ROOT / "logs" / "hermes_digest"
 
 
@@ -194,6 +195,7 @@ def build_verify_prompt(msgs: list[str], date_str: str) -> str:
         "3. 報告點名個股的當日收盤價/漲跌幅是否與資料庫一致\n"
         "4. dailypicks/選股推薦的代號與名稱是否對得上\n"
         "5. 三大法人買賣超數字（若有）量級是否合理\n"
+        "工具預算有限：每項比對要點最多一次查詢，查到就引用，查不到的項目標「無法驗證」即跳過，不要反覆重試同一查詢。\n"
         "數字只引用查詢結果；查不到的項目標「無法驗證」，不要猜。\n"
         "最後一行**只**回傳一個 JSON（不要任何其他文字）："
         '{"verdict":"ok"|"issues"|"fail","issues":["問題1","問題2"],'
@@ -203,23 +205,36 @@ def build_verify_prompt(msgs: list[str], date_str: str) -> str:
 
 
 def ask_hermes_verify(prompt: str, timeout: int = VERIFY_TIMEOUT) -> tuple[str, str]:
-    """回 (答案文字, 錯誤訊息)；與 hermes_cross_digest 同模式。"""
+    """回 (答案文字, 錯誤訊息)；與 hermes_cross_digest 同模式。
+
+    .27 小模型每次 tool_call 回傳要 3-5 分，比對這類多查詢任務必須用
+    --max-turns 限制輪次才收得到 verdict JSON；timeout -k 確保逾時時
+    把模型 worker 一起殺掉，不留孤兒進程吃 GPU。
+    """
     if not HERMES.exists():
         return "", f"找不到 Hermes：{HERMES}"
-    env = {**os.environ, "PATH": f"{HERMES.parent}:{os.environ.get('PATH', '')}"}
+    env = {**os.environ,
+           "PATH": f"{HERMES.parent}:{os.environ.get('PATH', '')}",
+           "HERMES_MAX_ITERATIONS": str(VERIFY_MAX_TURNS)}  # oneshot 不支援 --max-turns flag
     try:
         done = subprocess.run(
-            [str(HERMES), "-z", prompt], cwd=str(HERMES_WORKDIR),
-            capture_output=True, text=True, timeout=timeout, env=env, check=False,
+            ["timeout", "-k", "20", str(timeout),
+             str(HERMES), "-z", prompt],
+            cwd=str(HERMES_WORKDIR),
+            capture_output=True, text=True, timeout=timeout + 40, env=env, check=False,
         )
     except subprocess.TimeoutExpired:
         return "", f"逾時（{timeout} 秒）"
     except OSError as error:
         return "", f"無法執行 Hermes：{error}"
     text = done.stdout.strip()
-    if done.returncode != 0:
+    if done.returncode not in (0, 124):     # 124 = timeout 到期，stdout 可能仍有完整答案
         return "", f"Hermes 結束碼 {done.returncode}：{done.stderr.strip()[-200:]}"
-    return (text, "") if text else ("", "Hermes 沒有輸出")
+    if text:
+        return text, ""
+    if done.returncode == 124:
+        return "", f"逾時（{timeout} 秒，無輸出）"
+    return "", "Hermes 沒有輸出"
 
 
 def parse_verdict(answer: str) -> tuple[str, list[str], list[str]]:

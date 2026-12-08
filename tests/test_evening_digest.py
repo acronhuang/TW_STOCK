@@ -152,6 +152,62 @@ def test_ask_hermes_verify_missing_hermes_returns_error(monkeypatch):
     assert answer == "" and "找不到 Hermes" in error
 
 
+def test_ask_hermes_verify_bounded_by_max_iterations_and_kill_timeout(monkeypatch, tmp_path):
+    """oneshot 不吃 --max-turns flag，改用 HERMES_MAX_ITERATIONS 限制輪次；
+    timeout -k 確保逾時把模型 worker 殺掉。"""
+    calls = {}
+
+    class FakeCompleted:
+        returncode = 0
+        stdout = '{"verdict":"ok","issues":[],"verified_items":[]}'
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        calls["cmd"] = cmd
+        calls["env"] = kw.get("env", {})
+        return FakeCompleted()
+
+    monkeypatch.setattr(d.subprocess, "run", fake_run)
+    monkeypatch.setattr(d, "HERMES", tmp_path / "hermes")
+    (tmp_path / "hermes").write_text("x")
+    d.ask_hermes_verify("測試")
+    cmd = calls["cmd"]
+    assert cmd[0] == "timeout" and cmd[1] == "-k"
+    prompt_idx = cmd.index("-z")
+    assert cmd[prompt_idx + 1] == "測試"
+    assert "--max-turns" not in cmd                       # oneshot 會把它當成 subcommand
+    assert calls["env"]["HERMES_MAX_ITERATIONS"] == str(d.VERIFY_MAX_TURNS)
+    assert d.VERIFY_MAX_TURNS <= 12
+
+
+def test_ask_hermes_verify_recovers_stdout_on_timeout(monkeypatch, tmp_path):
+    """timeout 到期（rc=124）但 stdout 已有完整 verdict JSON → 仍算驗證成功。"""
+
+    class FakeCompleted:
+        returncode = 124
+        stdout = '我查完了。\n{"verdict":"ok","issues":[],"verified_items":["大盤收盤"]}'
+        stderr = ""
+
+    monkeypatch.setattr(d.subprocess, "run", lambda *a, **kw: FakeCompleted())
+    monkeypatch.setattr(d, "HERMES", tmp_path / "hermes")
+    (tmp_path / "hermes").write_text("x")
+    answer, error = d.ask_hermes_verify("測試")
+    assert error == "" and "verdict" in answer
+
+
+def test_ask_hermes_verify_timeout_no_output(monkeypatch, tmp_path):
+    class FakeCompleted:
+        returncode = 124
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(d.subprocess, "run", lambda *a, **kw: FakeCompleted())
+    monkeypatch.setattr(d, "HERMES", tmp_path / "hermes")
+    (tmp_path / "hermes").write_text("x")
+    answer, error = d.ask_hermes_verify("測試")
+    assert answer == "" and "逾時" in error
+
+
 # -------------------------------------------------------------- end-to-end
 def test_e2e_spool_to_verified_messages(tmp_path):
     """spool → build_digests → verify_with_hermes(ok) → 第一則帶 ✅ 頭、原文保留。"""
