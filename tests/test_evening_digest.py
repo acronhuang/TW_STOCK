@@ -23,6 +23,36 @@ def test_build_verify_prompt_contains_report_and_contract():
     assert "2548" in p                        # 個股代號在比對要點範圍
 
 
+# ------------------------------------------------------------ condense
+def test_condense_for_verify_keeps_header_and_digit_lines():
+    body = "北大四大法則 12/08\n" + "這是沒有數字的一行說明文字\n" + "\n".join(
+        f"2548 華固 收盤 {100+i} 元 +{i}%" for i in range(40))
+    out = d._condense_for_verify(body)
+    first = out.splitlines()[0]
+    assert first.startswith("北大四大法則")          # 標題保留
+    assert "沒有數字的一行說明文字" not in out      # 無數字行砍掉
+    assert "2548 華固 收盤 100 元" in out           # 數字行保留
+    kept = [ln for ln in out.splitlines() if "華固" in ln]
+    assert len(kept) == 25                          # 前 25 筆
+    assert "略" in out                              # 有省略標記
+
+
+def test_condense_for_verify_small_body_unchanged_content():
+    out = d._condense_for_verify("A 12/08\n2548 收盤 152\n1593 收盤 88")
+    assert out.count("\n") == 2
+    assert "152" in out and "88" in out
+
+
+def test_build_verify_prompt_condenses_report():
+    body = "12/08 收盤彙整\n" + "\n".join(
+        f"520{i:02d} 某股 {10+i} 元 +1.2%" for i in range(60))
+    p = d.build_verify_prompt([body], "20261208")
+    # 濃縮後報告段不會塞進全部 60 筆
+    assert p.count("某股") <= 25
+    assert "濃縮" in p
+    assert "mcp__twstock__" in p                    # 提示工具家族名
+
+
 # ------------------------------------------------------------ parse_verdict
 def test_parse_verdict_ok_with_prose_before_json():
     answer = "我查了資料庫，大盤收盤價對得上。\n{\"verdict\":\"ok\",\"issues\":[],\"verified_items\":[\"大盤收盤\",\"2548 收盤價\"]}"

@@ -184,23 +184,43 @@ VERIFY_MAX_TURNS = 8                          # 工具輪次上限：.27 每輪 
 VERIFY_DIR = ROOT / "logs" / "hermes_digest"
 
 
+def _condense_for_verify(body: str, keep: int = 25) -> str:
+    """驗證用濃縮：只留標題行（首行）+ 含數字/代號的前 keep 筆資料行。
+
+    .27 小模型每輪要把整份 prompt 重新過一遍；12KB 報告 = 5-6K token/輪，
+    8 輪就 20+ 分。濃縮成 3-4KB 後每輪省一半，才塞得進 1800s 預算。
+    被砍的資料行本來就標了「完整見 :8501 / CSV」，模型不需要逐行核。
+    """
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    head, rest = lines[0], lines[1:]
+    kept = [ln for ln in rest if any(c.isdigit() for c in ln)][:keep]
+    out = [head] + kept
+    if len([ln for ln in rest if any(c.isdigit() for c in ln)]) > keep:
+        out.append("  …（其餘資料行略，完整見 :8501 / CSV）")
+    return "\n".join(out)
+
+
 def build_verify_prompt(msgs: list[str], date_str: str) -> str:
     """把彙整訊息 + 比對規則 + 輸出契約餵給 Hermes。"""
-    body = "\n\n".join(msgs)
+    body = "\n\n".join(_condense_for_verify(m) for m in msgs)
     return (
-        f"以下是台股收盤彙整報告（資料日 {date_str}）。請用唯讀工具查資料庫/即時 API "
+        f"以下是台股收盤彙整報告（資料日 {date_str}，已濃縮關鍵數字）。"
+        "你可用 mcp__twstock__ 唯讀工具（stock_data/market_data/portfolio_data 等）"
         "比對報告裡的關鍵數字，確認無誤或列出問題。比對要點：\n"
         "1. 大盤收盤指數（加權/加權股價指數收盤值、漲跌）\n"
         "2. 資料日期是否為最新交易日（勿用前一日舊價）\n"
         "3. 報告點名個股的當日收盤價/漲跌幅是否與資料庫一致\n"
         "4. dailypicks/選股推薦的代號與名稱是否對得上\n"
         "5. 三大法人買賣超數字（若有）量級是否合理\n"
-        "工具預算有限：每項比對要點最多一次查詢，查到就引用，查不到的項目標「無法驗證」即跳過，不要反覆重試同一查詢。\n"
+        "工具預算有限：每個工具最多呼叫 2 次，每項比對要點查到就引用，"
+        "查不到的項目標「無法驗證」即跳過，不要反覆重試同一查詢。\n"
         "數字只引用查詢結果；查不到的項目標「無法驗證」，不要猜。\n"
         "最後一行**只**回傳一個 JSON（不要任何其他文字）："
         '{"verdict":"ok"|"issues"|"fail","issues":["問題1","問題2"],'
         '"verified_items":["已比對且正確的項目1","項目2"]}'
-        "\n\n===== 收盤彙整報告 =====\n" + body
+        "\n\n===== 收盤彙整報告（濃縮） =====\n" + body
     )
 
 
