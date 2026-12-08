@@ -179,7 +179,7 @@ def _persist(msgs, entries, sent_ok=None, verify_status=None):
 # --------------------------------------------------------------------------
 HERMES = Path.home() / ".local" / "bin" / "hermes"
 HERMES_WORKDIR = Path.home() / "hermes_work"   # 中性目錄，避免吃進專案 CLAUDE.md
-VERIFY_TIMEOUT = 600                          # .27 小模型每次 MCP 查詢約 4-5 分（18GB 單模型串行），驗證多查詢預算 10 分
+VERIFY_TIMEOUT = 1800                         # .27 小模型每次 MCP 查詢約 4-5 分（18GB 單模型串行），5-6 項比對需要 20-30 分（與 cross digest 1800s 同預算）
 VERIFY_MAX_TURNS = 8                          # 工具輪次上限：.27 每輪 3-5 分，8 輪內收不到 verdict 就標「未經驗證」照常發
 VERIFY_DIR = ROOT / "logs" / "hermes_digest"
 
