@@ -150,6 +150,11 @@ def _window_sell_evals(db, start: datetime, end: datetime, horizon_days: int) ->
     return out
 
 
+def _fmt_rate(hr) -> str:
+    """hit_rate 顯示:None(該窗未成熟 n=0)→ 'n/a',避免 {x:.1%} format 炸裂。"""
+    return "n/a" if hr is None else f"{hr:.1%}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="C: 賣出門檻前後 20 日賣出命中率對照")
     ap.add_argument("--gate-date", default="2026-12-03",
@@ -189,8 +194,8 @@ def main() -> int:
 
     oh = res["old"]["hit_rate"]
     nh = res["new"]["hit_rate"]
-    print(f"  舊窗賣出命中率: {oh:.1%}(n={res['old']['n']})  ← 方法學 sanity,應 ≈ 基準 66.5%")
-    print(f"  新窗賣出命中率: {nh:.1%}(n={res['new']['n']})")
+    print(f"  舊窗賣出命中率: {_fmt_rate(oh)}(n={res['old']['n']})  ← 方法學 sanity,應 ≈ 基準 66.5%")
+    print(f"  新窗賣出命中率: {_fmt_rate(nh)}(n={res['new']['n']})")
     if res["delta_pp"] is not None:
         print(f"  新窗 vs 基準: {res['delta_pp']:+.1f}pp")
     print("-" * 72)

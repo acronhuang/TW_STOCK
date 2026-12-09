@@ -5,7 +5,11 @@
 """
 import pytest
 
-from scripts.sell_gate_window_compare import compare_sell_windows, sell_hit_rate
+from scripts.sell_gate_window_compare import (
+    _fmt_rate,
+    compare_sell_windows,
+    sell_hit_rate,
+)
 
 
 def _mk(n, hr):
@@ -81,3 +85,10 @@ def test_boundary_new_equals_baseline_is_not_improved():
                                baseline=0.665)
     assert res["new"]["hit_rate"] == pytest.approx(0.665)
     assert res["verdict"] == "flat_or_worse"
+
+
+def test_fmt_rate_handles_none_and_float():
+    """新窗未成熟時 hit_rate=None;main 顯示用 _fmt_rate 防 None 炸裂(e2e 踩到)。"""
+    assert _fmt_rate(None) == "n/a"
+    assert _fmt_rate(0.665) == "66.5%"
+    assert _fmt_rate(0.7) == "70.0%"
