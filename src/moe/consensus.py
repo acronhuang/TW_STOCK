@@ -251,9 +251,73 @@ def _apply_sell_gate(final: str, votes: list, active=None):
     return final, False
 
 
+def _flat_sell_gate_enabled() -> bool:
+    """flat 市場三票全賣降級旗標。預設關(0);env CONSENSUS_FLAT_SELL_GATE=1 啟用。
+
+    2026-12 實測(19,404 筆 final=賣出):SELL_GATE 抓「有持有異議的賣出」(5,872 筆),
+    剩 10,544 筆「三票全賣」(無任何異議)在 95.7% flat 市場裡照樣賣出。
+    第二道門檻:regime=盤整 且 定案=賣出 且 無『持有』異議(全票賣出) → 降級持有。
+    regime=None(資料不足) 一律不介入 → live 不變。與 SELL_GATE 正交、可獨立 ablation。
+    """
+    return os.getenv('CONSENSUS_FLAT_SELL_GATE', '0').lower() in ('1', 'true', 'yes', 'on')
+
+
+def _apply_flat_sell_gate(final: str, votes: list, regime: str | None = None, active=None):
+    """flat 市三票全賣降級:regime=盤整 且 final=賣出 且 無持有異議 → 持有。
+    回 (final, downgraded:bool)。旗標關/非盤整/非賣出/有異議 → 原樣回傳。"""
+    if not _flat_sell_gate_enabled() or final != '賣出' or regime != '盤整':
+        return final, False
+    act = active if active is not None else votes
+    valid = [v for v in act if v.get('vote')]
+    if not valid:
+        return final, False
+    if any(v.get('vote') == '持有' for v in valid):
+        return final, False        # 有持有異議 → SELL_GATE 的射程,不重複
+    if all(v.get('vote') == '賣出' for v in valid):
+        return '持有', True        # 全票賣出 @ 盤整市 → 降級持有
+    return final, False
+
+
+_REGIME_CACHE: dict = {'date': None, 'value': None}
+
+
+def regime_for(db=None, date=None):
+    """大盤 regime(多頭/盤整/空頭/None),同一日只算一次並快取(週跑數十檔共用)。
+    db=None 且快取未過期 → 直接回快取;算不出(資料不足)回 None(下游不介入)。"""
+    from datetime import datetime as _dt
+    from src.analysis.buyside.regime import classify_regime
+    d = date or _dt.now()
+    ds = str(d)[:10]
+    if _REGIME_CACHE['date'] == ds:
+        return _REGIME_CACHE['value']
+    val = classify_regime(db, d) if db is not None else None
+    if db is not None:
+        _REGIME_CACHE['date'] = ds
+        _REGIME_CACHE['value'] = val
+    return val
+
+
+_REGIME_DB = {'db': None}
+
+
+def _regime_of(regime: str | None) -> str | None:
+    """flat gate 啟用時才需要 regime;未提供則從 DB 取(同日快取,見 regime_for)。
+    DB handle 也快取一次(週跑數十檔共用,不重複建 MongoClient)。"""
+    if regime is not None or not _flat_sell_gate_enabled():
+        return regime
+    try:
+        if _REGIME_DB['db'] is None:
+            from src.config import get_db
+            _REGIME_DB['db'] = get_db()
+        return regime_for(_REGIME_DB['db'])
+    except Exception:
+        return None
+
+
 def deliberate(symbol: str, name: str, advisor_draft: str, data_summary: str,
-               timeout: int = 120) -> dict:
-    """委員會對顧問草案投票。回 {votes, tally, final, dissent}。"""
+               timeout: int = 120, regime: str | None = None) -> dict:
+    """委員會對顧問草案投票。回 {votes, tally, final, dissent}。
+    regime:大盤市況(多頭/盤整/空頭/None);未提供且 B flag 啟用時自動從 DB 取(快取)。"""
     verify_committee()
     prompt = (f"你是投資決策委員會成員。以下是主分析師對 {symbol} {name} 的整合建議草案與關鍵數據，"
               f"請獨立判斷後投一票。\n\n"
@@ -293,6 +357,8 @@ def deliberate(symbol: str, name: str, advisor_draft: str, data_summary: str,
     final, _deferred = _dissent_defer(final, votes, draft_r)
     # 賣出信心門檻:有『持有』異議票的賣出降級持有(見 _apply_sell_gate 註解)
     final, _downgraded = _apply_sell_gate(final, votes, _active)
+    # B flat 市三票全賣降級(見 _apply_flat_sell_gate 註解)
+    final, _flat = _apply_flat_sell_gate(final, votes, _regime_of(regime), _active)
     dissent = [x for x in valid if x['vote'] != final]
     return {'votes': votes, 'tally': tally, 'final': final,
             'n': len(valid), 'dissent': dissent}
@@ -319,8 +385,9 @@ def _parse_vote_reason(resp: str):
     return vote, reason[:220]   # 較長：逐字稿要餵回完整論點供他人回應（非僅顯示用）
 
 
-def _finalize(votes: list, advisor_draft: str):
-    """末輪投票 → (final, tally, n_valid)。平手回退顧問草案評級，再退保守持有。"""
+def _finalize(votes: list, advisor_draft: str, regime: str | None = None):
+    """末輪投票 → (final, tally, n_valid)。平手回退顧問草案評級，再退保守持有。
+    regime:大盤市況(多頭/盤整/空頭/None),供 B flat 三票全賣降級(見 _apply_flat_sell_gate)。"""
     _active = _active_votes(votes)
     tally = {v: sum(1 for x in _active if x['vote'] == v) for v in VOTES}
     valid = [x for x in _active if x['vote']]
@@ -338,6 +405,8 @@ def _finalize(votes: list, advisor_draft: str):
     # A1 granite 異議加權(見 _dissent_defer 註解)
     final, _deferred = _dissent_defer(final, votes, draft_r)
     final, _downgraded = _apply_sell_gate(final, votes, _active)
+    # B flat 市三票全賣降級(見 _apply_flat_sell_gate 註解)
+    final, _flat = _apply_flat_sell_gate(final, votes, regime, _active)
     return final, tally, len(valid)
 
 
@@ -396,9 +465,11 @@ def _devil_brief(symbol, name, advisor_draft, data_summary, timeout=120):
 
 
 def discuss(symbol: str, name: str, advisor_draft: str, data_summary: str,
-            rounds: int = 2, timeout: int = 120, facilitate: bool = True) -> dict:
+            rounds: int = 2, timeout: int = 120, facilitate: bool = True,
+            regime: str | None = None) -> dict:
     """多輪序列討論 + 主持人綜合定案。回 {votes, tally, final, final_source, facilitator,
-    n, dissent, rounds_run, changed, round_tallies, transcript}（schema 相容 deliberate）。"""
+    n, dissent, rounds_run, changed, round_tallies, transcript}（schema 相容 deliberate）。
+    regime:大盤市況(多頭/盤整/空頭/None);未提供且 B flag 啟用時自動從 DB 取(快取)。"""
     prev_votes, first_votes, votes, round_tallies, transcript = {}, {}, [], [], ''
     round0_votes = []          # round 0 = 委員各自獨立投票 = 盲投對照(免費，無額外呼叫)
     rounds_run = 0
@@ -421,8 +492,9 @@ def discuss(symbol: str, name: str, advisor_draft: str, data_summary: str,
         vv = [x['vote'] for x in votes if x['vote']]
         if len(vv) == len(COMMITTEE) and len(set(vv)) == 1:
             break
-    final, tally, n = _finalize(votes, advisor_draft)      # 多數決(fallback)
-    blind_final = _finalize(round0_votes, advisor_draft)[0]  # 盲投對照定案(round0，A/B 用)
+    _regime = _regime_of(regime)          # B flag 啟用且未提供 → 自動取(同日快取)
+    final, tally, n = _finalize(votes, advisor_draft, _regime)      # 多數決(fallback)
+    blind_final = _finalize(round0_votes, advisor_draft, _regime)[0]  # 盲投對照定案(round0，A/B 用)
     final_source, fac_synth = 'majority', ''
     if DEVIL_ENABLED:                                      # 空方委員:風險論點併入逐字稿供主持人權衡(default off)
         _brief = _devil_brief(symbol, name, advisor_draft, data_summary, timeout)
@@ -433,6 +505,9 @@ def discuss(symbol: str, name: str, advisor_draft: str, data_summary: str,
                                           transcript, tally, rounds_run, timeout)
         if fac_vote in VOTES:
             final, final_source = fac_vote, 'facilitator'
+    # B flat 市三票全賣降級也套用到主持人定案(主持人可投賣出,同為三票全賣射程外)
+    if final_source == 'facilitator':
+        final, _ = _apply_flat_sell_gate(final, votes, _regime, _active_votes(votes))
     dissent = [x for x in votes if x['vote'] and x['vote'] != final]
     changed = sum(1 for x in votes if x['vote'] and first_votes.get(x['model'])
                   and x['vote'] != first_votes[x['model']])
