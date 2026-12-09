@@ -107,3 +107,34 @@ def test_enough_new_analysis_days_start_a_new_round():
 
     assert decision.failure_streak == 2
     assert decision.round_advanced is True
+
+
+def test_temporary_evidence_gap_holds_degraded_not_reset_to_observe():
+    """D 根因:已降級的方法遇到證據暫缺,應保持降級而非彈回 observe。
+
+    彈回 observe 後下週證據一夠又 observe→degraded,每週重開一條新告警。
+    單向只降不升:證據不足=維持現態,不該觸發狀態改變。
+    """
+    prior = TrackedPrior("degraded", 0.75, 2, 25)
+    decision = evaluate_method_status(make_outcomes(59, 20), prior, POLICY)  # 低於 min_sample_size
+
+    assert decision.state == "degraded"
+    assert decision.effective_weight == 0.75
+    assert decision.failure_streak == 2
+    assert decision.round_advanced is False
+
+
+def test_temporary_evidence_gap_holds_active():
+    prior = TrackedPrior("active", 1.0, 0, 10)
+    decision = evaluate_method_status(make_outcomes(10, 5), prior, POLICY)  # 樣本與天數都不夠
+
+    assert decision.state == "active"
+    assert decision.effective_weight == 1.0
+    assert decision.round_advanced is False
+
+
+def test_no_prior_insufficient_still_observe():
+    decision = evaluate_method_status(make_outcomes(5, 3), None, POLICY)
+
+    assert decision.state == "observe"
+    assert decision.effective_weight == 1.0

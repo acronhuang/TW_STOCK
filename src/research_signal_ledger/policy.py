@@ -51,7 +51,11 @@ def evaluate_method_status(
     if prior_state == "disabled":
         return MethodStatusDecision("disabled", 0.0, prior_streak, "automatic policy cannot reactivate")
     if sample_size < policy.min_sample_size or len(analysis_days) < policy.min_analysis_days:
-        return MethodStatusDecision("observe", prior_weight, prior_streak, "insufficient mature evidence")
+        # 證據暫缺=維持現態,不彈回 observe:已降級方法若在此重置,證據一夠又
+        # observe→degraded,每週重開一條新告警(12-08 #4)。單向只降不升。
+        return MethodStatusDecision(
+            prior_state, prior_weight, prior_streak, "insufficient mature evidence"
+        )
     if prior_days and len(analysis_days) - prior_days < policy.min_new_analysis_days:
         return MethodStatusDecision(
             prior_state, prior_weight, prior_streak, "not enough new evidence for another round"
