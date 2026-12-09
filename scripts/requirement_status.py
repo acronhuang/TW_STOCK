@@ -148,7 +148,10 @@ def summary(now):
         days = (now - r["since"]).days if r.get("since") else 0
         print(f"  {ICON.get(r.get('status'), '?')} {r['_id']:<14} {r.get('name', ''):<20} "
               f"已 {days} 天　{str(r.get('detail', ''))[:52]}")
-    return 1 if bad else 0
+    # 報告成功印出=0（ADR-0016 週摘要是報告，不是檢查）。
+    # 需求健康度由 record()/alert_transition 在狀態板管；
+    # 若這裡回 1，OnFailure 會把「需求紅」誤讀成「排程失敗」→ 每週重開告警（12-08 #5）。
+    return 0
 
 
 def main():
