@@ -191,6 +191,42 @@ def _active_votes(votes: list) -> list:
     return kept if kept else votes
 
 
+def _dissent_defer_enabled() -> bool:
+    """A1 granite 異議加權旗標。預設關(0)→ live 行為一字不變;簽核後設 1 啟用。
+
+    2026-12 委員結構:qwen3.8 × gemma4 同源近親(實測同意率 86.3%),2:1 多數決
+    實質上是那對近親投票、granite(唯一跨架構獨立委員)一票被平票。啟用時:
+    granite 為唯一有效異議票的 2:1 分裂 → 多數決作廢,降級「平手定案」
+    (回退顧問草案評級;草案未落於平手選項 → 保守持有)。
+    與 CONSENSUS_SELL_GATE 正交:SELL_GATE 管「有持有異議的賣出」,本旗標管
+    「granite 落單異議 → 多數決作廢、改走平手定案」。
+    """
+    return os.getenv('CONSENSUS_DISSENT_WEIGHT', '0').lower() in ('1', 'true', 'yes', 'on')
+
+
+def _granite_model() -> str:
+    """granite 委員模型名(env 覆寫,預設 model_nodes 的 IBM 席)。"""
+    return os.getenv('CONSENSUS_DISSENT_MODEL', model_nodes.DEFAULT_MEMBER_IBM)
+
+
+def _dissent_defer(final: str, votes: list, draft_r):
+    """A1:granite 唯一有效異議票的 2:1 分裂 → 多數決作廢,回退草案/保守持有。
+    回 (final, deferred:bool)。旗標關或非 granite 異議 → 原樣回傳。"""
+    if not _dissent_defer_enabled():
+        return final, False
+    g = _granite_model()
+    gv = next((v for v in votes if v.get('model') == g and v.get('vote')), None)
+    if gv is None:
+        return final, False
+    others = [v['vote'] for v in votes if v.get('model') != g and v.get('vote')]
+    # granite 是唯一異議方:其餘有效票全一致 且 ≠ granite 的票(2:1 / N:1 且 granite 落單)
+    if len(others) >= 1 and len(set(others)) == 1 and others[0] != gv['vote']:
+        if draft_r in (gv['vote'], others[0]):
+            return draft_r, True                     # 平手 → 顧問草案
+        return '持有', True                           # 平手且草案未落選項 → 保守持有
+    return final, False
+
+
 def _sell_gate_enabled() -> bool:
     """賣出信心門檻旗標。預設啟用(1);env CONSENSUS_SELL_GATE=0 可關 → A/B ablation 對照。
 
@@ -253,6 +289,8 @@ def deliberate(symbol: str, name: str, advisor_draft: str, data_summary: str,
             final = draft_r          # 平手 → 尊重顧問草案評級
         else:
             final = '持有'            # 平手且草案未落在平手選項 → 保守持有(不放大為激進)
+    # A1 granite 異議加權:granite 落單的 2:1 → 多數決作廢、改平手定案(見 _dissent_defer)
+    final, _deferred = _dissent_defer(final, votes, draft_r)
     # 賣出信心門檻:有『持有』異議票的賣出降級持有(見 _apply_sell_gate 註解)
     final, _downgraded = _apply_sell_gate(final, votes, _active)
     dissent = [x for x in valid if x['vote'] != final]
@@ -297,6 +335,8 @@ def _finalize(votes: list, advisor_draft: str):
         final = draft_r
     else:
         final = '持有'
+    # A1 granite 異議加權(見 _dissent_defer 註解)
+    final, _deferred = _dissent_defer(final, votes, draft_r)
     final, _downgraded = _apply_sell_gate(final, votes, _active)
     return final, tally, len(valid)
 
