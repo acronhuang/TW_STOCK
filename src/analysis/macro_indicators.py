@@ -129,6 +129,20 @@ class MacroAnalyzer:
             else:
                 signals.append(('外資近5日賣超', 'bearish', f'{fn/1e8:.1f}億'))
 
+        # 6. 美債 2Y10Y 利差（衰退領先警訊, 唯一硬缺口補上）
+        by = self._get_bond_yield()
+        if by and by.get('spread_2y10y') is not None:
+            spread = by['spread_2y10y']
+            if spread < 0:
+                signals.append(('2Y10Y 倒掛(衰退警訊)', 'bearish',
+                                f'10Y({by.get("yield_10y")}) - 2Y({by.get("yield_2y")}) = {spread}%'))
+            elif spread < 0.3:
+                signals.append(('2Y10Y 利差收窄', 'neutral',
+                                f'10Y-2Y = {spread}%(未倒掛, 利差極窄)'))
+            else:
+                signals.append(('2Y10Y 利差正常', 'neutral',
+                                f'10Y-2Y = {spread}%'))
+
         # 綜合評分
         bullish = sum(1 for _, s, _ in signals if s == 'bullish')
         bearish = sum(1 for _, s, _ in signals if s == 'bearish')
@@ -252,6 +266,14 @@ class MacroAnalyzer:
             self._save_indicator('money_supply', result)
             return result
 
+        return local.get('data') if local else None
+
+    def _get_bond_yield(self) -> dict | None:
+        """美債 10Y/2Y 殖利率 + 2Y10Y 利差。由 scripts/macro_sync.py 自 FRED 自動寫入。"""
+        local = self.db[COLL_MACRO_INDICATORS].find_one(
+            {'indicator': 'government_bonds_yield'},
+            sort=[('date', -1)]
+        )
         return local.get('data') if local else None
 
     def _get_leading_indicator(self) -> dict | None:

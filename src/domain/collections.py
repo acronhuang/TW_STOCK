@@ -112,6 +112,9 @@ COLL_RESEARCH_SIGNAL_CAPTURE_RUNS = "research_signal_capture_runs"
 COLL_RESEARCH_METHOD_STATUS = "research_method_status"
 COLL_RESEARCH_METHOD_STATUS_HISTORY = "research_method_status_history"
 
+# ── 回測結果入庫（勝率/最大回撤可追溯）────────────────────────────────
+COLL_BACKTEST_RUNS = "backtest_runs"
+
 
 def all_collections() -> dict[str, str]:
     """回傳 {常數名: 集合名}，供稽核/測試使用。"""

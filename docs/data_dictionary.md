@@ -464,10 +464,10 @@
 
 | 領域 | 對應 collections | 12-10 新鮮度實測 | 評估 |
 |---|---|---|---|
-| **1 總體經濟** | `macro_indicators`（匯率等）、`intl_index`（國際指數）、`gold_price`、自研 regime 分類（多頭/盤整/空頭） | ✅ 全部到 12-09/10 | 最薄一層：無 PMI/CPI/利率決議序列；regime 分類器部分補位（B flat 門檻的決策輸入） |
-| **2 基本面** | `financial_statements`（FinMind 管道，192 檔舊表）、`financial_statement_detail`（130 萬筆）、`quarterly_earnings`、`monthly_revenue`、`stock_factors`（含估值因子） | ⚠️ 舊表停 2026-02（已查：主路徑不受影響，見下） | 主分析全走新表（Q3 新鮮）；唯一殘留是 hsieh_dividend 三門檻 |
-| **3 技術面** | `stock_price`、`stock_factors`（683 萬筆，MA/RSI 等）、動能 gate（MA20/MA60）、`vcp_candidates` | ✅ 12-09 全新鮮 | 完整 |
-| **4 籌碼/量化** | `institutional_flow`（166 萬）、`foreign_holding`、`foreign_top20`、`margin_purchase_short_sale`（523 萬）、`insider_transfer`（n=481 偏少）、`major_shareholders`、`social_buzz`、`news_sentiment`、`multi_factor_strategy`（多因子選股 12-06 起 live） | ✅ 幾乎全部 12-09/10 | 最厚一層，數據量最大、更新最勤 |
+| **1 總體經濟** | `macro_indicators`（cpi/money_supply/interest_rate/leading/exchange_rate）、`intl_index`（國際指數）、`gold_price`、自研 regime 分類（多頭/盤整/空頭） | ✅ 12-10 重測:cpi 2026-11、匯率 12-10、money_supply/leading 2026-10、interest_rate 2026-06 | 比初測(12-10 上午)好:CPI、M1B/M2 有數;缺 PMI 與央行議息決議序列(只有 discount rate 月頻) |
+| **2 基本面** | `financial_statements`（FinMind 管道，192 檔舊表）、`financial_statement_detail`（130 萬筆）、`quarterly_earnings`、`monthly_revenue`、`stock_factors`（含估值因子） | ⚠️ 12-10 重測:quarterly_earnings 2026Q3=1,988 筆(新)、monthly_revenue 到 2026-10;舊 FinMind 表仍停 2026-02 | 主分析全走新表（2026Q3 新鮮）；唯一殘留是 hsieh_dividend 三門檻 |
+| **3 技術面** | `stock_price`（744 萬）、`stock_factors`（683 萬，rsi_14/pe_ratio/fair_value_pit 等 20 餘因子）、動能 gate（MA20/MA60）、`vcp_candidates` | ✅ 12-10 重測:stock_price、stock_factors 均到 12-10 | 完整;K 線型態(頭肩/缺口)無專表,靠 factor + 模型 |
+| **4 籌碼/量化** | `institutional_flow`（166 萬）、`foreign_holding`、`foreign_top20`、`margin_purchase_short_sale`（523 萬）、`insider_transfer`（n=481 偏少）、`major_shareholders`、`social_buzz`、`news_sentiment`、`multi_factor_strategy`（多因子選股 12-06 起 live） | ✅ 12-10 重測:三大法人/融資融券 12-10、外資持股/內部人 12-09 | 最厚一層,數據量最大、更新最勤 |
 
 ### 疑點已查：FinMind 財報管道 2026-02 停擺（2026-12-10 結論）
 

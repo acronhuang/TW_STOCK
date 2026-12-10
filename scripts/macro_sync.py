@@ -140,6 +140,8 @@ def _to_ym(pp):
 
 def fetch_cpi_yoy():
     """主計總處基本分類指數 XML → (總指數年增率 float, 'YYYY-MM')。失敗回 None。
+    口徑 = 總指數(全部消費品,含房租/能源/食品),非核心 CPI;macro_indicators.cpi
+    與 market_signal 的通膨判斷皆用此口徑,note 欄標明以免誤讀。
     verify=False:ws.dgbas.gov.tw 憑證鏈不全(只讀公開資料)。TYPE 直接有『年增率(%)』免自算。"""
     try:
         r = requests.get(CPI_XML_URL, headers=_UA, timeout=45, verify=False)
@@ -192,6 +194,51 @@ def fetch_money_supply():
         return None
 
 
+# FRED 美債殖利率(2026-12-11 補「衰退警訊」硬缺口):
+# 免費 CSV 端點 fred.stlouisfed.org/graph/fredgraph.csv?id=<SERIES> 不需金鑰。
+# 10Y = DGS10, 2Y = DGS2; 利差 2Y-10Y(DGS10Y2Y)端點會 404,故分取兩序列自算。
+# 2Y-10Y 倒掛(短>長, 即 10Y-2Y < 0)是經典衰退領先警訊。
+FRED_CSV = 'https://fred.stlouisfed.org/graph/fredgraph.csv?id={}&cosd={}'
+
+
+def fetch_fred_yield(series: str, lookback_days: int = 60):
+    """FRED CSV → (最新值 float, 'YYYY-MM-DD')。失敗回 None。
+    只取最近 lookback_days(預設 60)天 → cosd 端點參數,避免拉 1962 至今全史(會 timeout)。
+    CSV 格式: header(date,<SERIES>) + 多行 'YYYY-MM-DD,value', '.' 為缺失值。"""
+    from datetime import date, timedelta
+    cosd = (date.today() - timedelta(days=lookback_days)).isoformat()
+    try:
+        r = requests.get(FRED_CSV.format(series, cosd), headers=_UA, timeout=45)
+        lines = [ln.strip() for ln in r.text.strip().split('\n') if ',' in ln][1:]
+        for ln in reversed(lines):
+            d, v = ln.split(',', 1)
+            if v.strip() not in ('', '.'):
+                return round(float(v), 2), d.strip()
+    except Exception:
+        pass
+    return None
+
+
+def sync_us_bond_yields(ma) -> str:
+    """美債 10Y/2Y 殖利率 + 2Y10Y 利差 → macro_indicators(indicator='government_bonds_yield')。
+    供 MacroAnalyzer._get_bond_yield 讀取、market_signal 衰退警訊用。
+    寫 {date, yield_10y, yield_2y, spread_2y10y}。spread_2y10y = 10Y - 2Y(<0 倒掛)。"""
+    y10 = fetch_fred_yield('DGS10')
+    y2 = fetch_fred_yield('DGS2')
+    if not y10 or not y2:
+        return "⚠️ 美債殖利率(FRED)抓取失敗,保留舊值"
+    (v10, d10), (v2, d2) = y10, y2
+    # 取兩序列共同的最新日期(避免混用不同日)
+    date = d10 if d10 == d2 else max(d10, d2)
+    spread = round(v10 - v2, 2)  # 10Y - 2Y; 負 = 倒掛
+    ma._save_indicator('government_bonds_yield', {
+        'date': date, 'yield_10y': v10, 'yield_2y': v2, 'spread_2y10y': spread,
+        'source': 'FRED(DGS10/DGS2)',
+    })
+    inv = "倒掛" if spread < 0 else "正常"
+    return f"美債 10Y={v10}% 2Y={v2}% 2Y10Y利差={spread}%({inv}) @{date}"
+
+
 def main():
     ap = argparse.ArgumentParser(description='總經指標同步（混合版）')
     ap.add_argument('--set-cpi', type=float, help='CPI 年增率(百分比)')
@@ -209,6 +256,9 @@ def main():
 
     # ── [自動] 加權指數 TAIEX（供 beta 大盤 proxy）──────────────────
     done.append(sync_taiex(ma.db))
+
+    # ── [自動] 美債 10Y/2Y 殖利率 + 2Y10Y 利差(FRED,衰退警訊)────────
+    done.append(sync_us_bond_yields(ma))
 
     # ── [自動] 匯率 USD/TWD（台銀）──────────────────────────────
     usd, usd_30d = fetch_bot_usd()
@@ -242,14 +292,15 @@ def main():
     # CPI ← 主計總處自動抓;失敗保留舊值(不 null)
     if args.set_cpi is not None:
         ma._save_indicator('cpi', {'date': today_str, 'yoy': args.set_cpi,
-                                   'note': '主計處 CPI 年增率(手動)'})
-        done.append(f"cpi 手動更新 ← {args.set_cpi}%")
+                                   'note': '主計處 CPI 總指數 年增率(手動)'})
+        done.append(f"cpi 手動 ← {args.set_cpi}% (總指數)")
     else:
         got = fetch_cpi_yoy()
         if got:
             yoy, ym = got
-            ma._save_indicator('cpi', {'date': ym, 'yoy': yoy, 'note': '主計處 CPI 年增率(自動)'})
-            done.append(f"cpi 自動 ← {yoy}% @{ym}")
+            ma._save_indicator('cpi', {'date': ym, 'yoy': yoy,
+                                       'note': '主計處 CPI 總指數 年增率(自動)'})
+            done.append(f"cpi 自動 ← {yoy}% @{ym} (總指數)")
         elif not ma.db.macro_indicators.find_one({'indicator': 'cpi'}):
             ma._save_indicator('cpi', {'date': SEED['cpi_yoy'][1], 'yoy': SEED['cpi_yoy'][0],
                                        'note': 'seed'})

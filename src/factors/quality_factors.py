@@ -20,6 +20,7 @@ from bson.decimal128 import Decimal128
 from src.domain.collections import (
     COLL_QUARTERLY_EARNINGS,
     COLL_STOCK_PRICE,
+    COLL_FINANCIAL_STATEMENTS,
 )
 
 
@@ -307,6 +308,44 @@ class QualityFactors:
         
         return None
     
+    def calculate_gross_margin(self, symbol: str, date: datetime) -> float | None:
+        """
+        計算毛利率（Gross Margin）
+
+        毛利率 = (營業收入 - 銷貨成本) / 營業收入 × 100%
+
+        資料源: quarterly_earnings 只有 operating/net margin(無銷貨成本→算不出毛利率),
+        故毛利率唯一真實來源 = financial_statements.ratios.grossMargin(4331 檔)。
+        financial_statements 比 quarterly_earnings 少(192 支 vs 1900+)且較舊,
+        故用 PIT-safe 走回:取 quarter_end 嚴格小於 date 的『最新可用』一期(與
+        get_latest_financial_report 同方向,但不限定單一季,以容納 fs 停更)。
+        注意:若 fs 停更多季,回傳的是最近可用季(可能較舊),毛利率是慢變基本面可接受。
+
+        Args:
+            symbol: 股票代碼
+            date: 計算日期
+
+        Returns:
+            Gross margin (%) 或 None
+        """
+        if date is None:
+            return None
+
+        _SQE = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+        # 依 year/season 降序遍歷,取第一個 quarter_end < date 且有 grossMargin 的
+        for year in range(date.year, date.year - 15, -1):
+            for season in (4, 3, 2, 1):
+                if datetime(year, *_SQE[season]) >= date:
+                    continue  # 該季尚未結案 → 前視,跳過
+                doc = self.db[COLL_FINANCIAL_STATEMENTS].find_one(
+                    {'symbol': symbol, 'year': year, 'season': season},
+                    {'ratios.grossMargin': 1}
+                )
+                gm = self._to_float(doc.get('ratios', {}).get('grossMargin')) if doc else None
+                if gm is not None:
+                    return round(gm, 2)
+        return None
+
     def calculate_debt_ratio(self, symbol: str, date: datetime) -> float | None:
         """
         計算負債比率（Debt Ratio）
@@ -366,6 +405,7 @@ class QualityFactors:
             'roa': self.calculate_roa(symbol, date),
             'profit_margin': self.calculate_profit_margin(symbol, date),
             'operating_margin': self.calculate_operating_margin(symbol, date),
+            'gross_margin': self.calculate_gross_margin(symbol, date),
             'current_ratio': self.calculate_current_ratio(symbol, date),
             'debt_ratio': self.calculate_debt_ratio(symbol, date)
         }

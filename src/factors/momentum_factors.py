@@ -277,6 +277,52 @@ class MomentumFactors:
         return {'foreign_streak': streak('foreign_net'),
                 'trust_streak': streak('trust_net')}
 
+    def _closes_chrono(self, symbol: str, date: datetime, limit: int) -> list[float]:
+        """截至 date 的最多 limit 根收盤價(chronological 舊→新)。
+        供 MACD/Bollinger 等需時序滑窗的指標用(既有 calculate_return 類只取端點不需此)。"""
+        prices = list(self.db[COLL_STOCK_PRICE].find(
+            {'symbol': symbol, 'date': {'$lte': date}},
+            {'close': 1}).sort('date', -1).limit(limit))
+        closes = [self._to_float(p.get('close')) for p in prices]
+        return [c for c in reversed(closes) if c]  # 轉 chronological(最舊→最新)
+
+    def calculate_macd(self, symbol: str, date: datetime,
+                       fast: int = 12, slow: int = 26, signal: int = 9) -> dict:
+        """MACD(12,26,9) — 技術面缺口補上。
+          macd        = EMA(fast) - EMA(slow)
+          macd_signal = EMA(signal) of macd  (訊號線)
+          macd_hist   = macd - macd_signal   (柱狀, 正=多頭動能/負=空頭)
+        需 >= slow+signal 根收盤才出數; 不足回 None。截至 date。"""
+        closes = self._closes_chrono(symbol, date, slow + signal + 10)
+        if len(closes) < slow + signal:
+            return {'macd': None, 'macd_signal': None, 'macd_hist': None}
+        s = pd.Series(closes)
+        macd_line = s.ewm(span=fast, adjust=False).mean() - s.ewm(span=slow, adjust=False).mean()
+        sig_line = macd_line.ewm(span=signal, adjust=False).mean()
+        m = float(macd_line.iloc[-1]); sg = float(sig_line.iloc[-1])
+        return {'macd': round(m, 3), 'macd_signal': round(sg, 3),
+                'macd_hist': round(m - sg, 3)}
+
+    def calculate_bollinger(self, symbol: str, date: datetime,
+                            window: int = 20, num_std: float = 2.0) -> dict:
+        """布林通道(20, 2σ) — 技術面缺口補上。
+          bollinger_upper = SMA(window) + num_std*std
+          bollinger_lower = SMA(window) - num_std*std
+          bollinger_pctb  = (現價 - lower)/(upper - lower); >1=上軌外(超買) / <0=下軌外(超賣)
+        需 >= window 根收盤才出數; 不足回 None。截至 date。"""
+        closes = self._closes_chrono(symbol, date, window)
+        if len(closes) < window:
+            return {'bollinger_upper': None, 'bollinger_lower': None, 'bollinger_pctb': None}
+        s = pd.Series(closes)
+        mid = float(s.rolling(window).mean().iloc[-1])
+        sd = float(s.rolling(window).std().iloc[-1])
+        upper = mid + num_std * sd
+        lower = mid - num_std * sd
+        price = float(s.iloc[-1])
+        pctb = (price - lower) / (upper - lower) if upper != lower else None
+        return {'bollinger_upper': round(upper, 3), 'bollinger_lower': round(lower, 3),
+                'bollinger_pctb': round(pctb, 3) if pctb is not None else None}
+
     def calculate_all_momentum_factors(self, symbol: str, date: datetime) -> dict:
         """
         計算所有動能因子
@@ -304,6 +350,8 @@ class MomentumFactors:
             'return_12m': self.calculate_12m_return(symbol, date),
             'rsi_14': self.calculate_rsi(symbol, date, period=14),
             'volatility_30d': self.calculate_volatility(symbol, date, window=30),
+            **self.calculate_macd(symbol, date),
+            **self.calculate_bollinger(symbol, date),
             **self.calculate_ma_bias(symbol, date),
             **self.calculate_ma_long_trend(symbol, date),
             **self.calculate_inst_streak(symbol, date),

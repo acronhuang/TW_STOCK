@@ -27,6 +27,7 @@ from src.backtesting.strategy import Strategy
 from src.backtesting.tw_costs import FEE, TAX
 from src.domain.collections import (
     COLL_STOCK_PRICE,
+    COLL_BACKTEST_RUNS,
 )
 
 
@@ -272,6 +273,9 @@ class Backtest:
             initial_cash=self.initial_cash
         )
         
+        # 入庫：回測結果 → backtest_runs（勝率/最大回撤可追溯）
+        self.log_backtest_run(metrics)
+        
         # 返回結果
         results = {
             'metrics': metrics,
@@ -281,6 +285,29 @@ class Backtest:
         }
         
         return results
+    
+    def log_backtest_run(self, metrics) -> str | None:
+        """回測結果寫入 backtest_runs 集合，讓勝率/最大回撤/參數可追溯。
+        失敗只告警不中斷回測(非核心路徑)。回 run_id 或 None。"""
+        try:
+            now = datetime.now()
+            doc = {
+                'strategy': self.strategy.name,
+                'params': dict(self.strategy.params) if hasattr(self.strategy, 'params') else {},
+                'symbols': list(self.symbols),
+                'start_date': str(self.start_date.date()),
+                'end_date': str(self.end_date.date()),
+                'initial_cash': self.initial_cash,
+                'execution': self.execution,
+                'created_at': now,
+                'metrics': metrics.to_dict(),
+            }
+            res = self.db[COLL_BACKTEST_RUNS].insert_one(doc)
+            self.logger.info(f"回測結果已入庫 backtest_runs run_id={res.inserted_id}")
+            return str(res.inserted_id)
+        except Exception as e:
+            self.logger.warning(f"backtest_runs 入庫失敗(不中斷回測): {e!r}")
+            return None
     
     def _execute_signals(self, date: datetime, signals: dict[str, str], prices: dict[str, float]):
         """
