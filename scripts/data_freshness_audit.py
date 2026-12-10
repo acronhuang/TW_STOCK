@@ -135,6 +135,7 @@ EXEMPT = {
     "data_health_history": "健康快照歷史",
     "news_health_history": "新聞抓取健康快照歷史,job 死活由 watchdog(news_health 心跳)監控",
     "news_value_backtest": "新聞價值回測快照,非時序資料源(按需重跨)",
+    "backtest_runs": "回測結果快照(Backtest.log_backtest_run 按需寫入勝率/最大回撤,事件型無固定節奏,非時序資料源)",
     "digest_history": "推播歷史",
     # 靜態 / 低頻參考資料
     "taiwan_stock_info": "股票清單,每日由 info sync 更新但非時序資料",
