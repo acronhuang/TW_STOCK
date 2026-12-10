@@ -457,6 +457,35 @@
 
 ---
 
+## 🧭 四大分析領域覆蓋對照（2026-12-10 實測）
+
+> 對照財經分析四大領域（總體/基本面/技術/籌碼量化）與本系統 collection 的實裝程度。
+> 數據為 .166 live DB 12-10 實測，非推估。
+
+| 領域 | 對應 collections | 12-10 新鮮度實測 | 評估 |
+|---|---|---|---|
+| **1 總體經濟** | `macro_indicators`（匯率等）、`intl_index`（國際指數）、`gold_price`、自研 regime 分類（多頭/盤整/空頭） | ✅ 全部到 12-09/10 | 最薄一層：無 PMI/CPI/利率決議序列；regime 分類器部分補位（B flat 門檻的決策輸入） |
+| **2 基本面** | `financial_statements`（FinMind 管道，192 檔舊表）、`financial_statement_detail`（130 萬筆）、`quarterly_earnings`、`monthly_revenue`、`stock_factors`（含估值因子） | ⚠️ 舊表停 2026-02（已查：主路徑不受影響，見下） | 主分析全走新表（Q3 新鮮）；唯一殘留是 hsieh_dividend 三門檻 |
+| **3 技術面** | `stock_price`、`stock_factors`（683 萬筆，MA/RSI 等）、動能 gate（MA20/MA60）、`vcp_candidates` | ✅ 12-09 全新鮮 | 完整 |
+| **4 籌碼/量化** | `institutional_flow`（166 萬）、`foreign_holding`、`foreign_top20`、`margin_purchase_short_sale`（523 萬）、`insider_transfer`（n=481 偏少）、`major_shareholders`、`social_buzz`、`news_sentiment`、`multi_factor_strategy`（多因子選股 12-06 起 live） | ✅ 幾乎全部 12-09/10 | 最厚一層，數據量最大、更新最勤 |
+
+### 疑點已查：FinMind 財報管道 2026-02 停擺（2026-12-10 結論）
+
+**表實況**：`financial_statements`（FinMind API 管道）n=4,331、**僅 192 檔**，最新期 2025Q2(183)/Q3(182)/Q4(1)，`updated_at` max = **2026-02-18** → 停在 10 個月前。
+
+**影響範圍（逐讀取端查過）**：
+| 讀取端 | 吃哪張表 | 受影響？ |
+|---|---|---|
+| 委員會 fundamental-analyst | `committee_summary` → `financial_statement_detail`+`cash_flows_detail`+`balance_sheet_detail`（全市場） | ✅ 不受影響（全走新表，Q3 新鮮） |
+| API `/api/financial/{symbol}`（FinancialHealthAnalyzer） | `quarterly_earnings`(1,963 支)+`balance_sheet_detail`；2026-08-13 已移除 `financial_statements` fallback（註明「0 筆、不可達」） | ✅ 不受影響 |
+| `hsieh_dividend` 策略（線 257） | `financial_statements` 三門檻（負債比/速動比/未分配盈餘），無則 fallback `stock_factors` | ⚠️ 192 檔內吃舊 2025Q3 數；其餘走 stock_factors 推算 |
+| `data_freshness_audit`（線 185） | 已標記「🔴 停更範圍窄(192 檔)但 hsieh_dividend 主路徑，2026-08-13 六查後刻意保留」 | ✅ 已知、刻意留 |
+| `consolidate_collections` | 建表腳本 | n/a |
+
+**結論**：不是「主路徑停擺」，是**舊表被新表取代後的殘留**。主分析路徑（委員 + API 財報分析）早已遷到 `financial_statement_detail`/`balance_sheet_detail`/`quarterly_earnings`（全市場、Q3 新鮮）。唯一還在吃這 192 檔舊數的是 `hsieh_dividend` 的三門檻，且有 stock_factors fallback 兜底。**暫不需緊急修**；若要收乾淨，把 hsieh_dividend 的三門檻也切到新表即可（小改、有 fallback 保護）。
+
+---
+
 ## 🔌 API 使用統計
 
 - **總調用次數**: 590
