@@ -101,6 +101,23 @@ class ResearchSignalLedgerRepository:
                 inserted += 1
         return CaptureWriteResult(inserted=inserted, duplicates=duplicates)
 
+    def recompute_risk_reduce_evaluation(self, plan: list[dict], dry_run: bool = False) -> int:
+        """把 plan（snapshot_key -> evaluation_enabled/pnl_pct）套到既有 risk RISK_REDUCE
+        快照。append-only 快照不會自動反映規則變更，故規則改動後須手動跑此方法。
+        冪等：plan 為空時 0 更新；重複跑同樣 plan 第二次起 matched 但 modified=0。"""
+        updated = 0
+        for entry in plan:
+            update = {"$set": {"evaluation_enabled": entry["evaluation_enabled"]}}
+            if entry.get("pnl_pct") is not None:
+                update["$set"]["source_payload.pnl_pct"] = entry["pnl_pct"]
+            if dry_run:
+                result = self.snapshots.find_one({"snapshot_key": entry["snapshot_key"]})
+                updated += 1 if result is not None else 0
+                continue
+            result = self.snapshots.update_one({"snapshot_key": entry["snapshot_key"]}, update)
+            updated += result.modified
+        return updated
+
     def insert_benchmark(self, snapshot: ResearchBenchmarkSnapshot) -> bool:
         try:
             self.benchmarks.insert_one(snapshot.model_dump(mode="json"))

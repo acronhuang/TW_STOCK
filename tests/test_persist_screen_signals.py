@@ -90,3 +90,27 @@ def test_a_failure_is_reported_through_the_exit_code(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
 
     assert module.main([]) == 1
+
+
+def test_ledger_agan_screen_runs_without_liquidity_filter(monkeypatch):
+    """12-12 逐檔拆解:agan_moat 負超額是「大市值龍頭+require_liquid」大盤偏重在 2026Q4
+    跑輸等權流動性基準。帳本訊號端須關掉 require_liquid(宇宙含冷門優質股、降大盤集中度);
+    每日 LINE 的 line_message() 走 daily_recommendations.py 直接呼叫 .screen()(預設 True),
+    不經本路徑,故 LINE 端仍保留流動性過濾。"""
+    import src.strategy.agan as agan_mod
+
+    calls = []
+
+    class FakeAgan:
+        def __init__(self, db):
+            pass
+
+        def screen(self, top=None, require_liquid=True):
+            calls.append(require_liquid)
+            return [{"symbol": "2330", "name": "台積電", "price": 900.0, "roe": 25.0}]
+
+    monkeypatch.setattr(agan_mod, "AganMoatScreen", FakeAgan)
+
+    module.Screens(object()).agan()
+
+    assert calls == [False]

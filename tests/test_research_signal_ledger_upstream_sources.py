@@ -41,6 +41,8 @@ def _risk_doc(symbol="2603", verdict="減碼", **overrides):
         "reason": "跌破月線",
         "rules": "hold",
         "updated_at": datetime(2026, 10, 8, 20, 29, 19),
+        # 預設真止損(-12%)：既有「減碼/出場可評估」測試以此維持綠；獲利/輕虧情境用 overrides 覆蓋。
+        "pnl_pct": -12.0,
     } | overrides
 
 
@@ -67,6 +69,102 @@ def test_keep_holding_is_recorded_but_never_evaluated():
 
     assert snapshot.direction is SignalDirection.HOLD
     assert snapshot.evaluation_enabled is False
+
+
+def test_profit_trim_is_recorded_but_not_measurable():
+    # 12-12 拆解的 2845 假減碼:獲利/輕虧時被標減碼(趨勢警示),存檔不計入命中率。
+    source = _source([_risk_doc("2845", "減碼", pnl_pct=2.8)], {"2845": 55.0})
+
+    snapshot = source.collect(date(2026, 10, 8)).snapshots[0]
+
+    assert snapshot.direction is SignalDirection.RISK_REDUCE
+    assert snapshot.evaluation_enabled is False
+    assert snapshot.source_payload["pnl_pct"] == 2.8
+
+
+def test_true_stop_loss_trim_is_measurable():
+    # 12-12 拆解的 1229 真止損:帳面虧損已破 5% 止損線,減碼算數(計入)。
+    source = _source([_risk_doc("1229", "減碼", pnl_pct=-12.8)], {"1229": 39.0})
+
+    snapshot = source.collect(date(2026, 10, 8)).snapshots[0]
+
+    assert snapshot.direction is SignalDirection.RISK_REDUCE
+    assert snapshot.evaluation_enabled is True
+
+
+def test_pnl_at_or_above_gate_is_not_measurable():
+    # 門檻邊界:pnl == -5.0 不算真止損(須嚴格 < -5),-4.9 亦不算。
+    source = _source(
+        [_risk_doc("2603", "減碼", pnl_pct=-5.0), _risk_doc("2330", "減碼", pnl_pct=-4.9)],
+        {"2603": 80.0, "2330": 900.0},
+    )
+    snapshots = {s.symbol: s for s in source.collect(date(2026, 10, 8)).snapshots}
+
+    assert all(s.evaluation_enabled is False for s in snapshots.values())
+
+
+def test_missing_pnl_does_not_crash_and_is_not_measurable():
+    # 契約防護:331 筆樣本全有 pnl_pct,但缺欄位時不能讓整批 snapshot 崩、也不該誤判為可評估。
+    doc = _risk_doc("2603", "減碼")
+    del doc["pnl_pct"]
+    source = _source([doc], {"2603": 80.0})
+
+    snapshot = source.collect(date(2026, 10, 8)).snapshots[0]
+
+    assert snapshot.direction is SignalDirection.RISK_REDUCE
+    assert snapshot.evaluation_enabled is False
+
+
+def test_plan_risk_reduce_recompute_only_lists_changed_and_is_idempotent():
+    from src.research_signal_ledger.sources.risk import plan_risk_risk_reduce_recompute
+
+    docs = [
+        {"snapshot_key": "A", "symbol": "1229", "analysis_date": date(2026, 11, 13), "evaluation_enabled": True},
+        {"snapshot_key": "B", "symbol": "2845", "analysis_date": date(2026, 11, 13), "evaluation_enabled": True},
+        {"snapshot_key": "C", "symbol": "2603", "analysis_date": date(2026, 11, 13), "evaluation_enabled": False},
+    ]
+    pnl_by_key = {
+        ("1229", date(2026, 11, 13)): -12.8,  # 真止損→保持 True
+        ("2845", date(2026, 11, 13)): 2.8,    # 假減碼→改 False
+        ("2603", date(2026, 11, 13)): -8.0,   # 已是 False? no: -8 < -5 → True(改)
+    }
+    plan = plan_risk_risk_reduce_recompute(docs, pnl_by_key)
+
+    # A 不變(已 True、仍 True);B 變(真→假);C 變(假→真)。
+    assert {p["snapshot_key"] for p in plan} == {"B", "C"}
+    assert {p["snapshot_key"]: p["evaluation_enabled"] for p in plan} == {"B": False, "C": True}
+
+    # 冪等:把 plan 套回 docs 後重跑應回空。
+    for p in plan:
+        for d in docs:
+            if d["snapshot_key"] == p["snapshot_key"]:
+                d["evaluation_enabled"] = p["evaluation_enabled"]
+    assert plan_risk_risk_reduce_recompute(docs, pnl_by_key) == []
+
+
+def test_plan_risk_reduce_recompute_normalizes_datetime_analysis_date():
+    from src.research_signal_ledger.sources.risk import plan_risk_risk_reduce_recompute
+
+    docs = [
+        {"snapshot_key": "B", "symbol": "2845", "analysis_date": datetime(2026, 11, 13, 0, 0), "evaluation_enabled": True},
+    ]
+    pnl_by_key = {("2845", date(2026, 11, 13)): 2.8}
+
+    plan = plan_risk_risk_reduce_recompute(docs, pnl_by_key)
+
+    assert plan == [{"snapshot_key": "B", "evaluation_enabled": False, "pnl_pct": 2.8}]
+
+
+def test_plan_risk_reduce_recompute_missing_pnl_becomes_not_measurable():
+    from src.research_signal_ledger.sources.risk import plan_risk_risk_reduce_recompute
+
+    docs = [
+        {"snapshot_key": "X", "symbol": "9999", "analysis_date": date(2026, 11, 13), "evaluation_enabled": True},
+    ]
+
+    plan = plan_risk_risk_reduce_recompute(docs, {})
+
+    assert plan == [{"snapshot_key": "X", "evaluation_enabled": False, "pnl_pct": None}]
 
 
 def test_risk_signal_becomes_available_at_the_document_write_time_in_taipei_time():

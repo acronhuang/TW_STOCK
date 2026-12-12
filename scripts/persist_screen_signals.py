@@ -43,7 +43,13 @@ class Screens:
     def agan(self):
         from src.strategy.agan import AganMoatScreen
 
-        return AganMoatScreen(self.database).screen()
+        # 帳本訊號用 require_liquid=False:全數優質股入帳本,不預先剔冷門股。
+        # 12-12 逐檔拆解:agan_moat 負超額是「大市值龍頭+require_liquid」這批在 2026Q4
+        # 跑輸等權基準(市值/流動性因子與市場風格衝突);require_liquid=True 進一步
+        # 剔掉冷門(多為小盤)股,強化大盤偏重→放大落後。帳本端關掉,讓宇宙包含冷門
+        # 優質股,降大盤集中度。每日 LINE 的 line_message() 走 daily_recommendations.py
+        # 直接呼叫 .screen()(預設 True),不受影響,仍保留流動性過濾。
+        return AganMoatScreen(self.database).screen(require_liquid=False)
 
 
 def build_screens() -> Screens:

@@ -24,6 +24,55 @@ _DIRECTIONS = {
     "續抱": SignalDirection.HOLD,
 }
 
+# 12-12 逐檔拆解：risk 的 1229/2845 各 15 筆減碼訊號 0% hit。拆解其帳面損益(pnl_pct)
+# 後發現兩種病灶：2845 的減碼 pnl 全在 -0.9~+6.4（獲利/輕虧，規則=「持有/留意趨勢」，
+# 是趨勢警示被當真減碼、逆市反彈）；1229 則 pnl 全在 -11~-16（規則=「止損出場」，真止損）。
+# 對齊 trading_rules 的 5% 無條件止損線：減碼/出場只在帳面虧損 < RISK_REDUCE_PNL_GATE 時
+# 才算「真減碼」而計入命中率；獲利或輕虧的減碼仍記 RISK_REDUCE（存檔、保留方向），
+# 但 evaluation_enabled=False（存檔不計入），濾掉追跌殺出的假減碼。
+# 樣本 331 筆減碼 doc 全有 numeric pnl_pct，None 分支是契約防護不是實際路徑。
+RISK_REDUCE_PNL_GATE = -5.0
+
+
+def is_evaluable_risk_reduce(pnl_pct) -> bool:
+    """減碼/出場是否算真減碼：帳面虧損已低於門檻（真止損）才計入命中率。
+
+    純函數（不碰 DB），供 unit test。pnl_pct 為帳面損益百分數（負=虧損）。
+    """
+    return (
+        isinstance(pnl_pct, (int, float))
+        and not isinstance(pnl_pct, bool)
+        and pnl_pct < RISK_REDUCE_PNL_GATE
+    )
+
+
+def plan_risk_risk_reduce_recompute(snapshot_docs: list[dict], pnl_by_key) -> list[dict]:
+    """依 risk_analysis 的 pnl_pct 重算 risk RISK_REDUCE snapshot 的 evaluation_enabled。
+
+    純函數（不碰 DB）。append-only 快照不會自動反映規則變更，故 recompute 腳本用它
+    算出「要改哪些」，再回 DB 更新。
+    snapshot_docs: 每筆含 snapshot_key / symbol / analysis_date(date) / evaluation_enabled。
+    pnl_by_key: {(symbol, analysis_date): pnl_pct}，由 risk_analysis 預載。
+    回 [{"snapshot_key", "evaluation_enabled", "pnl_pct"}]，僅回 evaluation_enabled
+    會改變者（冪等：重複跑回空）。找不到 pnl（None）→ 視為不可評估（False）。
+    """
+    plan = []
+    for document in snapshot_docs:
+        analysis_date = document["analysis_date"]
+        if hasattr(analysis_date, "date"):
+            analysis_date = analysis_date.date()
+        pnl = pnl_by_key.get((document["symbol"], analysis_date))
+        new_enabled = is_evaluable_risk_reduce(pnl)
+        if new_enabled != document.get("evaluation_enabled"):
+            plan.append(
+                {
+                    "snapshot_key": document["snapshot_key"],
+                    "evaluation_enabled": new_enabled,
+                    "pnl_pct": pnl,
+                }
+            )
+    return plan
+
 
 class RiskAnalysisSource:
     name = "risk"
@@ -64,6 +113,10 @@ class RiskAnalysisSource:
         if not isinstance(price, (int, float)) or price <= 0:
             return None
         direction = _DIRECTIONS[document["verdict"]]
+        # 注意:pnl_pct 只放進 source_payload、不進 content hash —— snapshot_key 必須保持
+        # 跨重跑穩定(append-only 冪等靠 uq_snapshot_key 去重)。改動 evaluation_enabled 規則
+        # 不該改變「這是哪一筆訊號」的身份,所以身份(content)不變、只改計入門檻。
+        pnl_pct = document.get("pnl_pct")
         content = {
             "document_id": str(document.get("_id", "")),
             "verdict": document["verdict"],
@@ -97,13 +150,17 @@ class RiskAnalysisSource:
             captured_at=datetime.now(UTC),
             signal_kind="position_risk",
             direction=direction,
-            evaluation_enabled=direction is SignalDirection.RISK_REDUCE,
+            # RISK_REDUCE 且帳面虧損已低於門檻才算真減碼(計入命中率);獲利/輕虧的減碼
+            # 記成方向但 evaluation_enabled=False(存檔不計入),濾掉 12-12 拆解的假減碼。
+            evaluation_enabled=(direction is SignalDirection.RISK_REDUCE)
+            and is_evaluable_risk_reduce(pnl_pct),
             rule_version=self.rule_version,
             price_at_signal=float(price),
             source_payload={
                 "verdict": document["verdict"],
                 "tally": content["tally"],
                 "rules": document.get("rules"),
+                "pnl_pct": pnl_pct,
             },
             benchmark_profile="market_equal_weight_liquid_tw_v1",
         )
