@@ -115,7 +115,8 @@ class ResearchSignalLedgerRepository:
                 updated += 1 if result is not None else 0
                 continue
             result = self.snapshots.update_one({"snapshot_key": entry["snapshot_key"]}, update)
-            updated += result.modified
+            # modified_count 跨 pymongo 版本通用(新版另有 .modified alias)。
+            updated += result.modified_count
         return updated
 
     def insert_benchmark(self, snapshot: ResearchBenchmarkSnapshot) -> bool:
