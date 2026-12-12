@@ -199,6 +199,9 @@ EXEMPT = {
     "research_signal_outcomes": "研究訊號成熟結果,需 5/10/20 交易日成熟,前期必然為空",
     "research_method_status": "研究方法治理目前狀態,非時序資料源",
     "research_method_status_history": "研究方法治理歷程,事件型(需 20 日 outcome 成熟後才會有)",
+    # 週度回測快照:由 line_digest_backtest.py --weekly 每週手動/cron 寫入,
+    # 非每日更新,無固定 daily 節奏可查;漂移本身就是它的內容。
+    "research_signal_backtest_weekly": "LINE 收盤彙整週度回測快照,--weekly 週寫入,非每日節奏",
     # ── 2026-12-04:先前 7 個未納管 collection 逐一定性 ─────────────────────
     # 哈希稽核鏈:每日 23:10 cron audit_chain register 對其他表算 digest,
     # 是稽核機制本身(類 system_heartbeat/alert_history),非市場資料源;
