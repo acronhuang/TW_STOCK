@@ -61,6 +61,12 @@ def plan_risk_risk_reduce_recompute(snapshot_docs: list[dict], pnl_by_key) -> li
         analysis_date = document["analysis_date"]
         if hasattr(analysis_date, "date"):
             analysis_date = analysis_date.date()
+        elif isinstance(analysis_date, str):
+            try:
+                from datetime import date as _date
+                analysis_date = _date.fromisoformat(analysis_date[:10])
+            except ValueError:
+                pass
         pnl = pnl_by_key.get((document["symbol"], analysis_date))
         new_enabled = is_evaluable_risk_reduce(pnl)
         if new_enabled != document.get("evaluation_enabled"):

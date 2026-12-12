@@ -33,7 +33,19 @@ def _to_float(value):
 
 
 def _date_of(value):
-    return value.date() if hasattr(value, "date") else value
+    """把 Mongo 可能回傳的 date / datetime / ISO 字串 統一轉成 date。
+
+    research_signal_snapshots.analysis_date 在 Mongo 是 str('2026-11-05')、
+    risk_analysis.date 是 datetime,兩者都須轉成同型別才能做 key 對照。"""
+    if hasattr(value, "date"):
+        return value.date()
+    if isinstance(value, str):
+        try:
+            from datetime import date as _date
+            return _date.fromisoformat(value[:10])
+        except ValueError:
+            return value
+    return value
 
 
 def load_pnl_by_key(db) -> dict:
