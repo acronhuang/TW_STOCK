@@ -114,3 +114,37 @@ def test_ledger_agan_screen_runs_without_liquidity_filter(monkeypatch):
     module.Screens(object()).agan()
 
     assert calls == [False]
+
+
+def test_ledger_quality_growth_drops_oversized_avg_lots(monkeypatch):
+    """12-13 逐檔拆解:quality_growth 帳本訊號端排除 avg_lots>3000 的大盤股
+    (最大四分位 h20 excess≈-6%,大市值風格因子);缺 avg_lots 的行情行放行。
+    只擋帳本,LINE 榜(line_message)直接呼叫 .screen(),不受影響。"""
+    import src.strategy.quality_growth as qg_mod
+
+    rows = [
+        {"symbol": "2330", "name": "台積電", "price": 900.0, "roe": 25.0, "avg_lots": 9000.0},
+        {"symbol": "6205", "name": "中盤", "price": 50.0, "roe": 20.0, "avg_lots": 2500.0},
+        {"symbol": "6605", "name": "無成交量", "price": 30.0, "roe": 18.0, "avg_lots": None},
+    ]
+
+    class FakeQG:
+        def __init__(self, db):
+            pass
+
+        def screen(self, top=None):
+            return rows
+
+    monkeypatch.setattr(qg_mod, "QualityGrowthScreen", FakeQG)
+
+    kept = module.Screens(object()).quality_growth()
+
+    assert [r["symbol"] for r in kept] == ["6205", "6605"]
+
+
+def test_ledger_agan_universe_is_top_500():
+    """12-13:agan_moat 市值宇宙由前 200 放寬到前 500(前 200 尾端大市值群
+    2026Q4 跑輸等權基準 h20≈-9%,放寬納入中盤優質股降大盤集中度)。"""
+    import src.strategy.agan as agan_mod
+
+    assert agan_mod.AganMoatScreen.TOP_MKTCAP == 500

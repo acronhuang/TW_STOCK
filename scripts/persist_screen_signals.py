@@ -23,6 +23,12 @@ SCREENS = (
     ("agan_moat", "agan"),
 )
 
+# quality_growth 帳本訊號的成交量(市值代理)上限,張。
+# 12-13 逐檔拆解:quality_growth 帳本行按 avg_lots 四分位,最大群 h20 excess≈-6.2%
+# (大盤/高流動風格因子);cap<=3000(保留 79% 行)時 h20 從 -0.59% 收斂到 -0.14%。
+# 只擋帳本(研究成效統計),LINE 榜仍全數列出(品質榜不預設排除)。
+QUALITY_GROWTH_AVG_LOTS_MAX = 3000.0
+
 
 class Screens:
     """以同一個資料庫連線建立三個掃描；每個掃描只在被呼叫時計算一次。"""
@@ -38,7 +44,11 @@ class Screens:
     def quality_growth(self):
         from src.strategy.quality_growth import QualityGrowthScreen
 
-        return QualityGrowthScreen(self.database).screen()
+        rows = QualityGrowthScreen(self.database).screen()
+        # 12-13:帳本訊號端排除 avg_lots 過高的大盤股(最大四分位 h20 excess≈-6%,
+        # 大市值風格因子)。缺 avg_lots 的行情行放行(不排除,避免行情漏值誤殺)。
+        return [r for r in rows
+                if r.get("avg_lots") is None or r["avg_lots"] <= QUALITY_GROWTH_AVG_LOTS_MAX]
 
     def agan(self):
         from src.strategy.agan import AganMoatScreen

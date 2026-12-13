@@ -56,7 +56,9 @@ def agan_market_signal(db) -> dict | None:
 class AganMoatScreen:
     """阿甘護城河龍頭篩選：大型龍頭 + 高ROE + 低負債 + 長期連配。"""
 
-    TOP_MKTCAP = 200       # 市值前 N 視為大型龍頭(阿甘偏好大型優質/指數成分)
+    TOP_MKTCAP = 500       # 市值前 N(12-13 由 200 放寬:前 200 尾端的大市值群在 2026Q4
+                           # 跑輸等權基準 h20≈-9%,放寬納入中盤優質股降大盤集中度;
+                           # 每日 LINE 與帳本共用此宇宙)
     ROE_MIN = 15.0         # 護城河：高且穩定 ROE
     DEBT_MAX = 50.0        # 穩健
     PAYOUT_YEARS_MIN = 5   # 阿甘重長期，連配年數較嚴
