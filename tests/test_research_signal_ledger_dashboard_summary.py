@@ -19,6 +19,7 @@ pytestmark = pytest.mark.unit
 class Row:
     source: str
     signal_kind: str
+    direction: str
     rule_version: str
     analysis_date: date
     gross_return_pct: float
@@ -27,8 +28,8 @@ class Row:
     hit: bool | None
 
 
-def row(source="daily_picks", kind="factor_rank", day=1, gross=2.0, net=1.4, excess=1.0, hit=True):
-    return Row(source, kind, "v1", date(2026, 10, day), gross, net, excess, hit)
+def row(source="daily_picks", kind="factor_rank", direction="long", day=1, gross=2.0, net=1.4, excess=1.0, hit=True):
+    return Row(source, kind, direction, "v1", date(2026, 10, day), gross, net, excess, hit)
 
 
 def test_rows_are_summarised_per_method_with_sample_size_and_means():

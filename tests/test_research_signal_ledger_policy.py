@@ -138,3 +138,28 @@ def test_no_prior_insufficient_still_observe():
 
     assert decision.state == "observe"
     assert decision.effective_weight == 1.0
+
+
+# ---------------------------------------------------------------------------
+# Display-layer gate: signal_verdict(direction, state)
+# ---------------------------------------------------------------------------
+
+from src.research_signal_ledger.policy import signal_verdict
+
+
+def test_degraded_or_disabled_sources_downgrade_every_direction_to_observe():
+    for state in ("degraded", "disabled"):
+        for direction in ("long", "short", "risk_reduce", "hold", "observe"):
+            assert signal_verdict(direction, state) == "觀察"
+
+
+def test_long_and_risk_reduce_use_distinct_wording_when_state_allows():
+    for state in (None, "observe", "active"):
+        assert signal_verdict("long", state) == "買進訊號"
+        assert signal_verdict("risk_reduce", state) == "減倉／出場"
+
+
+def test_unrecognized_directions_fall_back_to_observe():
+    for state in (None, "observe", "active"):
+        for direction in ("short", "hold", "observe", "buy_back", ""):
+            assert signal_verdict(direction, state) == "觀察"
