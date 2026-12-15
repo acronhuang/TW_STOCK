@@ -117,14 +117,16 @@ def test_ledger_agan_screen_runs_without_liquidity_filter(monkeypatch):
 
 
 def test_ledger_quality_growth_drops_oversized_avg_lots(monkeypatch):
-    """12-13 逐檔拆解:quality_growth 帳本訊號端排除 avg_lots>3000 的大盤股
-    (最大四分位 h20 excess≈-6%,大市值風格因子);缺 avg_lots 的行情行放行。
+    """12-15 逐檔拆解:quality_growth 帳本訊號端排除 avg_lots>2000 的大盤股
+    (全史 5794 筆 cap 掃描:≤2000 h20 excess +0.96% 優於 ≤3000 的 -0.04%,
+    大市值風格因子);缺 avg_lots 的行情行放行。
     只擋帳本,LINE 榜(line_message)直接呼叫 .screen(),不受影響。"""
     import src.strategy.quality_growth as qg_mod
 
     rows = [
         {"symbol": "2330", "name": "台積電", "price": 900.0, "roe": 25.0, "avg_lots": 9000.0},
         {"symbol": "6205", "name": "中盤", "price": 50.0, "roe": 20.0, "avg_lots": 2500.0},
+        {"symbol": "6196", "name": "小中盤", "price": 60.0, "roe": 20.0, "avg_lots": 1800.0},
         {"symbol": "6605", "name": "無成交量", "price": 30.0, "roe": 18.0, "avg_lots": None},
     ]
 
@@ -139,7 +141,8 @@ def test_ledger_quality_growth_drops_oversized_avg_lots(monkeypatch):
 
     kept = module.Screens(object()).quality_growth()
 
-    assert [r["symbol"] for r in kept] == ["6205", "6605"]
+    # cap 由 3000 收到 2000:2500 那批也切掉,只留 ≤2000(6196)與缺 avg_lots(6605)。
+    assert [r["symbol"] for r in kept] == ["6196", "6605"]
 
 
 def test_ledger_agan_universe_is_top_500():
@@ -148,3 +151,42 @@ def test_ledger_agan_universe_is_top_500():
     import src.strategy.agan as agan_mod
 
     assert agan_mod.AganMoatScreen.TOP_MKTCAP == 500
+
+
+def test_agan_screen_drops_oversized_avg_lots(monkeypatch):
+    """12-15:agan_moat 帳本全史 cap 掃描(1735 筆 long)——avg_lots≤2000 是唯一
+    讓 h5/h10/h20 三 horizon 超額全正的 cap(+0.13/+0.20/+0.23%),2500/3000 的
+    h20 轉負(-0.19/-0.48%)。cap 放 class 常數 AVG_LOTS_MAX→LINE 榜與帳本一起
+    生效(降大盤集中度);>2000 的超大龍頭被切,≤2000 保留。"""
+    import src.strategy.agan as agan_mod
+
+    # 宇宙:{sym: 市值資料};avg_volume_lots 依 symbol 回固定值。
+    universe = {
+        "2330": {"name": "台積電", "price": 900.0, "mktcap": 8e12},
+        "6196": {"name": "小中盤", "price": 60.0, "mktcap": 2e11},
+        "6205": {"name": "中盤", "price": 50.0, "mktcap": 1.5e11},
+    }
+    lots_by_sym = {"2330": 9000.0, "6196": 1800.0, "6205": 2500.0}
+
+    class FakeAgan(agan_mod.AganMoatScreen):
+        def __init__(self, db):  # 不觸 Mongo
+            self.db = db
+            self._latest = "2026-12-14"
+
+        def _large_caps(self):
+            return universe
+
+        def _latest_roe_debt(self, symbol):
+            return 25.0, 30.0
+
+        def _payout_years(self, symbol):
+            return 10
+
+    import src.strategy.screen_liquidity as liq
+    monkeypatch.setattr(liq, "avg_volume_lots", lambda db, sym, days=20: lots_by_sym.get(sym, 0.0))
+
+    kept = [r["symbol"] for r in FakeAgan(object()).screen()]
+
+    # 2330(9000)、6205(2500)超 cap 被切;6196(1800)保留。
+    assert kept == ["6196"]
+    assert agan_mod.AganMoatScreen.AVG_LOTS_MAX == 2000.0

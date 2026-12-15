@@ -59,6 +59,11 @@ class AganMoatScreen:
     TOP_MKTCAP = 500       # 市值前 N(12-13 由 200 放寬:前 200 尾端的大市值群在 2026Q4
                            # 跑輸等權基準 h20≈-9%,放寬納入中盤優質股降大盤集中度;
                            # 每日 LINE 與帳本共用此宇宙)
+    AVG_LOTS_MAX = 2000.0  # 12-15:ledger 全史 cap 掃描(1735 筆 long, probe6)——avg_lots
+                           # ≤2000 是唯一讓 h5/h10/h20 三 horizon 超額全正的 cap
+                           # (+0.13/+0.20/+0.23%),2500/3000 的 h20 轉負(-0.19/-0.48%)。
+                           # 最大的那批龍頭(>2000)是 2026Q4 跑輸的大盤風格群。
+                           # 放 class 常數→LINE 榜與帳本一起生效(降大盤集中度)。
     ROE_MIN = 15.0         # 護城河：高且穩定 ROE
     DEBT_MAX = 50.0        # 穩健
     PAYOUT_YEARS_MIN = 5   # 阿甘重長期，連配年數較嚴
@@ -123,6 +128,9 @@ class AganMoatScreen:
         for sym, m in self._large_caps().items():
             lots = avg_volume_lots(self.db, sym)
             if require_liquid and lots < MIN_VOL_LOTS:
+                continue
+            # 12-15:avg_lots 上限 cap,切掉跑輸的大盤龍頭群(見 AVG_LOTS_MAX 註)。
+            if self.AVG_LOTS_MAX is not None and lots > self.AVG_LOTS_MAX:
                 continue
             roe, debt = self._latest_roe_debt(sym)
             years = self._payout_years(sym)

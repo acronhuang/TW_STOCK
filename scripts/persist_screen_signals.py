@@ -27,7 +27,7 @@ SCREENS = (
 # 12-13 逐檔拆解:quality_growth 帳本行按 avg_lots 四分位,最大群 h20 excess≈-6.2%
 # (大盤/高流動風格因子);cap<=3000(保留 79% 行)時 h20 從 -0.59% 收斂到 -0.14%。
 # 只擋帳本(研究成效統計),LINE 榜仍全數列出(品質榜不預設排除)。
-QUALITY_GROWTH_AVG_LOTS_MAX = 3000.0
+QUALITY_GROWTH_AVG_LOTS_MAX = 2000.0
 
 
 class Screens:
