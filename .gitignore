@@ -83,3 +83,6 @@ backups/
 state/
 models/ml/
 data/dataset/
+
+# ── Potato 選股標注實驗 runtime 產物（可重算,不入版控）──
+annotation/
