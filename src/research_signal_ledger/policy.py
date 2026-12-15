@@ -84,3 +84,26 @@ def evaluate_method_status(
     return MethodStatusDecision(
         prior_state, prior_weight, streak, "evaluation retained current state", True
     )
+
+
+# ---------------------------------------------------------------------------
+# Display-layer gate: method-status × direction → user-facing verdict text
+# ---------------------------------------------------------------------------
+
+def signal_verdict(direction: str, state: str | None) -> str:
+    """Gate the user-facing verdict on method-status and signal direction.
+
+    Rationale (12-14 全池 long 審計):
+    - degraded / disabled sources have insufficient edge → downgrade to "觀察"
+    - long vs risk_reduce must use different wording: backtest shows
+      reduce/exit signals are accurate (h20 hit 47-55%, excess +2-4%),
+      while most long signals are noise.  The same card should not use
+      "值得投資" for both.
+    """
+    if state in ("degraded", "disabled"):
+        return "觀察"
+    if direction == "risk_reduce":
+        return "減倉／出場"
+    if direction == "long":
+        return "買進訊號"
+    return "觀察"

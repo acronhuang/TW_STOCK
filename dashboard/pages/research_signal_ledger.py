@@ -34,6 +34,7 @@ class SummaryRow:
 
     source: str
     signal_kind: str
+    direction: str
     rule_version: str
     analysis_date: date
     gross_return_pct: float
@@ -47,18 +48,19 @@ def _mean(values: list[float]) -> float | None:
 
 
 def method_summary(rows) -> list[dict]:
-    """依 (source, signal_kind) 彙總；樣本少於 THIN_SAMPLE 標記 thin，避免被過度解讀。"""
+    """依 (source, signal_kind, direction) 彙總；樣本少於 THIN_SAMPLE 標記 thin。"""
     groups = defaultdict(list)
     for item in rows:
-        groups[(item.source, item.signal_kind)].append(item)
+        groups[(item.source, item.signal_kind, item.direction)].append(item)
     summary = []
-    for (source, signal_kind), items in sorted(groups.items()):
+    for (source, signal_kind, direction), items in sorted(groups.items()):
         measurable = [item.hit for item in items if item.hit is not None]
         excess = [item.excess_mkt_pct for item in items if item.excess_mkt_pct is not None]
         summary.append(
             {
                 "source": source,
                 "signal_kind": signal_kind,
+                "direction": direction,
                 "rule_versions": sorted({item.rule_version for item in items}),
                 "samples": len(items),
                 "analysis_days": len({item.analysis_date for item in items}),
@@ -67,6 +69,7 @@ def method_summary(rows) -> list[dict]:
                 "mean_excess_pct": _mean(excess),
                 "hit_rate_pct": (sum(measurable) / len(measurable) * 100) if measurable else None,
                 "thin": len(items) < THIN_SAMPLE,
+                "_direction": direction,
             }
         )
     return summary
@@ -106,6 +109,7 @@ def joined_rows(snapshots, outcomes) -> list[SummaryRow]:
             SummaryRow(
                 source=snapshot["source"],
                 signal_kind=snapshot["signal_kind"],
+                direction=snapshot.get("direction", "long"),
                 rule_version=snapshot["rule_version"],
                 analysis_date=date.fromisoformat(str(snapshot["analysis_date"])[:10]),
                 gross_return_pct=outcome.gross_return_pct,
@@ -135,8 +139,8 @@ def show():
 
     snapshots = list(
         repository.snapshots.find(
-            {}, {"_id": 0, "snapshot_key": 1, "source": 1, "signal_kind": 1, "rule_version": 1,
-                 "analysis_date": 1, "evaluation_enabled": 1}
+            {}, {"_id": 0, "snapshot_key": 1, "source": 1, "signal_kind": 1, "direction": 1,
+                 "rule_version": 1, "analysis_date": 1, "evaluation_enabled": 1}
         )
     )
     last_run = repository.capture_runs.find_one({}, {"_id": 0, "recorded_at": 1}, sort=[("recorded_at", -1)])
@@ -155,14 +159,17 @@ def show():
         return
 
     summary = method_summary(rows)
+    from src.research_signal_ledger.policy import signal_verdict
     for entry in summary:
         status = repository.load_method_status(entry["source"], entry["signal_kind"], "v1")
         entry["status"] = status_label(status.state if status else None)
         entry["weight"] = status.effective_weight if status else 1.0
+        entry["verdict"] = signal_verdict(entry["_direction"], status.state if status else None)
     st.dataframe(
         [
             {
-                "來源": e["source"], "訊號": e["signal_kind"], "樣本": e["samples"],
+                "來源": e["source"], "訊號": e["signal_kind"], "方向": e["_direction"],
+                "建議": e["verdict"], "樣本": e["samples"],
                 "分析日": e["analysis_days"], "毛報酬%": e["mean_gross_pct"],
                 "淨報酬%": e["mean_net_pct"], "超額%": e["mean_excess_pct"],
                 "勝率%": e["hit_rate_pct"], "狀態": e["status"], "權重": e["weight"],
