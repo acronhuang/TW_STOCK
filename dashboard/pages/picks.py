@@ -30,6 +30,64 @@ def _df(rows, cols):
     return df[keep].rename(columns=cols)
 
 
+def _follow_buy_form(sym, pick_date, info):
+    """📌 一鍵跟買:買進當日推薦的檔 → 直接入 portfolio_lots。
+
+    存在的理由:ADR-0014 輔助判準 (c)「照做系統 vs 自己找的」需要樣本,
+    而樣本要靠**低摩擦路徑**累積 —— 買完自己再回風控頁勾「來自系統建議」
+    的人太少,判準就永遠算不出來。此處預填:
+      - 買進日 = 推薦日(選單上的 sel,即這批推薦的產出日)
+      - 價格 = 該日收盤價(從 pick 資料取,取不到再問手動輸入)
+      - from_system = True、kind = trade
+    股數必填、可改;分類的預設是波段。
+    寫入走 lots.add_lot(append 單筆),不碰其他持倉。
+    """
+    from datetime import datetime
+
+    # 推薦資料若帶 price 就預填(各法輸出結構不同,逐鍵找)
+    hint_px = None
+    for det in (info.get("details") or {}).values():
+        v = det.get("price")
+        if v is not None:
+            try:
+                hint_px = float(v)
+            except (TypeError, ValueError):
+                pass
+            if hint_px:
+                break
+
+    with st.expander("📌 我買了這檔(一鍵入持倉)"):
+        try:
+            bd = datetime.strptime(pick_date, "%Y-%m-%d")
+        except ValueError:
+            bd = datetime.now()
+        row = st.columns([1, 1, 1, 2])
+        shares = row[0].number_input("股數", min_value=1, step=100, value=100)
+        price = row[1].number_input("成交價", min_value=0.0, step=1.0,
+                                    value=round(hint_px, 2) if hint_px else 0.0,
+                                    help="預填推薦日收盤價,可改成實際成交價")
+        cat = row[2].selectbox("分類", ["波段", "債券ETF", "長期存股", "零成本", "零股"])
+        note = row[3].text_input("備註", value="")
+        if st.button(f"✔️ 入帳 {sym}", key=f"fb_{sym}_{pick_date}"):
+            if shares < 1:
+                st.error("股數需 ≥ 1")
+            elif not price or price <= 0:
+                st.error("成交價需 > 0")
+            else:
+                import sys
+                from pathlib import Path
+                sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+                from src.portfolio import lots as _L
+                doc = _L.add_lot(_L.db_conn(), sym, int(shares), price, bd,
+                                 category=cat, kind="trade",
+                                 from_system=True,
+                                 note=f"{note}（一鍵跟買 {pick_date} 推薦）".strip())
+                st.success(f"已入帳 {sym} ×{int(shares)} @{doc['price']} — "
+                           f"標記「來自系統建議」,會計入「照做 vs 自己找的」統計。"
+                           f"（風控頁可再調整股數/價格/分類）")
+                st.rerun()
+
+
 def show():
     st.title("🏛️ 每日選股推薦")
     st.caption("4 大選股法整合：因子排行 · 蔡森型態 · 謝富旭存股 · 北大風控 → 交叉比對")
@@ -68,6 +126,7 @@ def show():
                                          ("payout_years", "連配年")]:
                             if det.get(k) is not None:
                                 st.write(f"{label}：{det[k]}")
+                _follow_buy_form(sym, sel, info)
 
     st.markdown("---")
 

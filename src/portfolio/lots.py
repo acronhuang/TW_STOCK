@@ -166,6 +166,44 @@ def replace_lots(db, lots):
     return len(clean)
 
 
+def add_lot(db, symbol, shares, price, buy_date, category="波段",
+            kind="trade", from_system=False, note="", portfolio="main"):
+    """追加**單筆** lot 並只重算該代號部位 —— 供「一鍵跟買」等單筆入口用。
+
+    為什麼獨立於 replace_lots:replace_lots 是 delete_many({}) 全刪重寫,
+    適合風控頁「整表編輯後存檔」;但 picks 頁只新增一筆,若也走全刪重寫,
+    會把使用者在風控頁手填的備註/取得方式等欄位(未進 picks 表單的欄位)
+    整個丟掉。append 式只加一列、只 recompute 該代號,不碰其他筆。
+
+    from_system 預設由呼叫端決定:跟買系統推薦傳 True(ADR-0014 輔助判準
+    (c) 的「照做」樣本就靠它),純手動買進傳 False。kind=trade 以外一律 None。
+    """
+    sym = str(symbol or "").strip()
+    sh = int(_f(shares) or 0)
+    if not sym:
+        raise ValueError("代號不能為空")
+    if sh <= 0:
+        raise ValueError(f"股數需 > 0（收到 {sh}）")
+    doc = {
+        "symbol": sym,
+        "buy_date": buy_date,
+        "shares": sh,
+        "price": _f(price) or 0.0,
+        "category": category or "波段",
+        "portfolio": portfolio or "main",
+        "kind": kind or "trade",
+        # 與 replace_lots 同語意:from_system 只對 trade 有意義
+        "from_system": (bool(from_system) if (kind or "trade") == "trade" else None),
+        "sell_date": None,
+        "sell_price": None,
+        "note": str(note or ""),
+        "created_at": datetime.now(),
+    }
+    db[COLL_PORTFOLIO_LOTS].insert_one(doc)
+    recompute_position(db, sym)      # 只重算這支,不碰其他
+    return doc
+
+
 # ---------- 實倉回放:用 adj_close 畫組合報酬 vs 大盤 ----------
 def _fix_splits(s):
     """即時修正『未還原的分割/減資跳空』。
